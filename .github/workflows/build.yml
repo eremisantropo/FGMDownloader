@@ -1,42 +1,10 @@
-name: Build FGMDownloader APK
-
-on:
-  workflow_dispatch:
-  push:
-    branches: [ "**" ]
-
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
-        with:
-          java-version: '17'
-          distribution: 'temurin'
-
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.11.1'
-
-      - name: Ensure Gradle Wrapper exists
-        run: |
-          if [ ! -f "./gradlew" ]; then
-            gradle wrapper --gradle-version 8.11.1 --distribution-type bin
-          fi
-          chmod +x ./gradlew
-
-      - name: Generate FGM app icon
+- name: Generate FGM app icon
         run: |
           python3 - <<'EOF'
           import math
           import os
-          from PIL import Image, ImageDraw
+          import struct
+          import zlib
 
           sizes = {
               "mipmap-mdpi": 48,
@@ -46,34 +14,36 @@ jobs:
               "mipmap-xxxhdpi": 192,
           }
 
-          def render_icon(px: int) -> Image.Image:
-              scale = 4
-              w = px * scale
-              h = px * scale
-              base = Image.new("RGBA", (w, h), (10, 34, 57, 255))
+          def point_in_poly(x: float, y: float, poly: list[tuple[float, float]]) -> bool:
+              inside = False
+              n = len(poly)
+              j = n - 1
+              for i in range(n):
+                  xi, yi = poly[i]
+                  xj, yj = poly[j]
+                  if ((yi > y) != (yj > y)) and (
+                      x < (xj - xi) * (y - yi) / ((yj - yi) if (yj - yi) != 0 else 1e-9) + xi
+                  ):
+                      inside = not inside
+                  j = i
+              return inside
 
-              # Sfondo blu sfumato + leggero bagliore in alto a destra
-              for y in range(h):
-                  ty = y / max(1, h - 1)
-                  for x in range(w):
-                      tx = x / max(1, w - 1)
-                      t = 0.55 * tx + 0.45 * ty
-                      r = int(21 * (1 - t) + 10 * t)
-                      g = int(67 * (1 - t) + 34 * t)
-                      b = int(107 * (1 - t) + 57 * t)
+          def in_rounded_rect(x: float, y: float, x0: float, y0: float, x1: float, y1: float, r: float) -> bool:
+              if x < x0 or x > x1 or y < y0 or y > y1:
+                  return False
+              r = max(0.0, min(r, (x1 - x0) / 2.0, (y1 - y0) / 2.0))
+              inner_x0, inner_x1 = x0 + r, x1 - r
+              inner_y0, inner_y1 = y0 + r, y1 - r
+              if inner_x0 <= x <= inner_x1 or inner_y0 <= y <= inner_y1:
+                  return True
+              cx = inner_x0 if x < inner_x0 else inner_x1
+              cy = inner_y0 if y < inner_y0 else inner_y1
+              dx = x - cx
+              dy = y - cy
+              return (dx * dx + dy * dy) <= (r * r)
 
-                      dx = tx - 0.78
-                      dy = ty - 0.18
-                      dist = math.sqrt(dx * dx + dy * dy)
-                      glow = max(0.0, 1.0 - dist / 0.45) ** 2 * 0.22
-                      r = min(255, int(r + 100 * glow))
-                      g = min(255, int(g + 181 * glow))
-                      b = min(255, int(b + 246 * glow))
-                      base.putpixel((x, y), (r, g, b, 255))
-
-              draw = ImageDraw.Draw(base)
-
-              # Freccia bianca verso il basso
+          def render_rgba(px: int) -> bytes:
+              w = h = px
               shaft_w = w * 0.16
               shaft_left = w * 0.5 - shaft_w / 2.0
               shaft_right = w * 0.5 + shaft_w / 2.0
@@ -90,56 +60,73 @@ jobs:
                   (w * 0.26, head_top),
                   (shaft_left, head_top),
               ]
-              draw.polygon(arrow_poly, fill=(255, 255, 255, 255))
 
-              # Barra/vaschetta turchese con dettaglio interno scuro
               bar_left = w * 0.18
               bar_top = h * 0.75
               bar_right = w * 0.82
               bar_bottom = h * 0.88
-              rad = (bar_bottom - bar_top) / 2.0
-
-              draw.rounded_rectangle(
-                  [bar_left, bar_top, bar_right, bar_bottom],
-                  radius=rad,
-                  fill=(38, 224, 194, 255)
-              )
+              bar_rad = (bar_bottom - bar_top) / 2.0
 
               inner_w = (bar_right - bar_left) * 0.72
               inner_h = (bar_bottom - bar_top) * 0.28
               inner_left = bar_left + ((bar_right - bar_left) - inner_w) / 2.0
               inner_top = bar_top + ((bar_bottom - bar_top) - inner_h) / 2.0
-              draw.rounded_rectangle(
-                  [inner_left, inner_top, inner_left + inner_w, inner_top + inner_h],
-                  radius=inner_h / 2.0,
-                  fill=(11, 59, 69, 255)
-              )
 
-              # Angoli arrotondati come icona launcher
-              mask = Image.new("L", (w, h), 0)
-              ImageDraw.Draw(mask).rounded_rectangle(
-                  [0, 0, w, h],
-                  radius=w * 0.20,
-                  fill=255
+              raw_rows = bytearray()
+              for y in range(h):
+                  raw_rows.append(0)  # PNG filter type 0
+                  py = y + 0.5
+                  ty = py / h
+                  for x in range(w):
+                      pxc = x + 0.5
+                      if not in_rounded_rect(pxc, py, 0.0, 0.0, float(w), float(h), w * 0.20):
+                          raw_rows.extend((0, 0, 0, 0))
+                          continue
+
+                      tx = pxc / w
+                      t = 0.55 * tx + 0.45 * ty
+                      r = int(21 * (1 - t) + 10 * t)
+                      g = int(67 * (1 - t) + 34 * t)
+                      b = int(107 * (1 - t) + 57 * t)
+
+                      dx = tx - 0.78
+                      dy = ty - 0.18
+                      dist = math.sqrt(dx * dx + dy * dy)
+                      glow = max(0.0, 1.0 - dist / 0.45) ** 2 * 0.22
+                      r = min(255, int(r + 100 * glow))
+                      g = min(255, int(g + 181 * glow))
+                      b = min(255, int(b + 246 * glow))
+                      rgba = [r, g, b, 255]
+
+                      if in_rounded_rect(pxc, py, bar_left, bar_top, bar_right, bar_bottom, bar_rad):
+                          rgba = [38, 224, 194, 255]
+                          if in_rounded_rect(pxc, py, inner_left, inner_top, inner_left + inner_w, inner_top + inner_h, inner_h / 2.0):
+                              rgba = [11, 59, 69, 255]
+
+                      if point_in_poly(pxc, py, arrow_poly):
+                          rgba = [255, 255, 255, 255]
+
+                      raw_rows.extend(rgba)
+
+              def chunk(tag: bytes, data: bytes) -> bytes:
+                  crc = zlib.crc32(tag + data) & 0xFFFFFFFF
+                  return struct.pack("!I", len(data)) + tag + data + struct.pack("!I", crc)
+
+              ihdr = struct.pack("!IIBBBBB", w, h, 8, 6, 0, 0, 0)
+              idat = zlib.compress(bytes(raw_rows), level=6)
+              return (
+                  b"\x89PNG\r\n\x1a\n"
+                  + chunk(b"IHDR", ihdr)
+                  + chunk(b"IDAT", idat)
+                  + chunk(b"IEND", b"")
               )
-              out = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-              out.paste(base, (0, 0), mask)
-              return out.resize((px, px), Image.Resampling.LANCZOS)
 
           res_root = "app/src/main/res"
           for folder, px in sizes.items():
               out_dir = os.path.join(res_root, folder)
               os.makedirs(out_dir, exist_ok=True)
-              icon = render_icon(px)
-              icon.save(os.path.join(out_dir, "ic_fgm_launcher.png"), format="PNG")
-          print("Generated ic_fgm_launcher.png across mipmap densities.")
+              png_bytes = render_rgba(px)
+              with open(os.path.join(out_dir, "ic_fgm_launcher.png"), "wb") as f:
+                  f.write(png_bytes)
+          print("Generated pure-Python ic_fgm_launcher.png icons.")
           EOF
-
-      - name: Build Debug APK
-        run: ./gradlew assembleDebug --stacktrace
-
-      - name: Upload APK Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: FGMDownloader-v14-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
