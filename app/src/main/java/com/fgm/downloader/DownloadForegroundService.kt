@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.IBinder
 import android.provider.MediaStore
+import android.webkit.CookieManager
 import androidx.core.app.NotificationCompat
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
@@ -145,11 +146,23 @@ class DownloadForegroundService : Service() {
             appendLog("=== RILEVA SOTTOTITOLI ===")
             appendLog("URL: $rawUrl")
 
+            val workDir = File(cacheDir, "fgm_subs_" + System.currentTimeMillis()).apply { mkdirs() }
+
             try {
+                val cookieFile = buildCookieFileFromWebView(rawUrl, workDir)
+                if (cookieFile != null) {
+                    appendLog("[SESSIONE] Cookie caricati automaticamente da WebView.")
+                } else {
+                    appendLog("[SESSIONE] Nessun cookie salvato per questo dominio.")
+                }
+
                 val request = YoutubeDLRequest(rawUrl).apply {
                     addOption("--list-subs")
                     addOption("--no-playlist")
                     addOption("--no-check-certificates")
+                    if (cookieFile != null && cookieFile.exists()) {
+                        addOption("--cookies", cookieFile.absolutePath)
+                    }
                 }
 
                 val response = YoutubeDL.getInstance().execute(request, PROCESS_ID) { _, _, line ->
@@ -179,6 +192,7 @@ class DownloadForegroundService : Service() {
                     statusText = "Errore scansione"
                 )
             } finally {
+                workDir.deleteRecursively()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
@@ -194,11 +208,18 @@ class DownloadForegroundService : Service() {
                 statusText = "Avvio download..."
             )
             appendLog("=== AVVIO DOWNLOAD v14 ===")
-            appendLog("URL: $rawUrl | Sub: $subLang | Incorpora: $embedSubs")
+            appendLog("URL: $rawUrl | Sub: $subLang \vert{} Incorpora:$embedSubs")
 
             val workDir = File(cacheDir, "fgm_work_" + System.currentTimeMillis()).apply { mkdirs() }
 
             try {
+                val cookieFile = buildCookieFileFromWebView(rawUrl, workDir)
+                if (cookieFile != null) {
+                    appendLog("[SESSIONE] Cookie caricati automaticamente da WebView.")
+                } else {
+                    appendLog("[SESSIONE] Nessun cookie salvato per questo dominio.")
+                }
+
                 val request = YoutubeDLRequest(rawUrl).apply {
                     addOption("-o", workDir.absolutePath + "/%(title).80s.%(ext)s")
                     addOption("-f", "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/best")
@@ -206,6 +227,9 @@ class DownloadForegroundService : Service() {
                     addOption("--no-playlist")
                     addOption("--no-check-certificates")
                     addOption("--newline")
+                    if (cookieFile != null && cookieFile.exists()) {
+                        addOption("--cookies", cookieFile.absolutePath)
+                    }
 
                     if (subLang != "NESSUNO") {
                         addOption("--write-subs")
@@ -223,7 +247,7 @@ class DownloadForegroundService : Service() {
                     if (progress >= 0f) {
                         val pct = progress.toInt().coerceIn(0, 100)
                         val normalized = pct / 100f
-                        val status = "Scaricamento: $pct% (ETA: ${etaInSeconds}s)"
+                        val status = "Scaricamento: $pct\% (ETA:${etaInSeconds}s)"
                         _uiState.value = _uiState.value.copy(
                             progress = normalized,
                             statusText = status
@@ -274,13 +298,28 @@ class DownloadForegroundService : Service() {
                 progress = 0f,
                 statusText = "Ricerca immagini..."
             )
-            appendLog("=== ESTRAZIONE IMMAGINI ===")
+            appendLog("=== ESTRAZIONE IMMAGINI (SOLO INSTAGRAM) ===")
             appendLog("URL: $rawUrl")
 
             val workDir = File(cacheDir, "fgm_img_" + System.currentTimeMillis()).apply { mkdirs() }
 
             try {
-                val imageUrls = extractImageUrlsFromPage(rawUrl)
+                if (!isInstagramUrl(rawUrl)) {
+                    appendLog("[AVVISO] Estrazione foto abilitata solo per link Instagram.")
+                    _uiState.value = _uiState.value.copy(
+                        isRunning = false,
+                        progress = 0f,
+                        statusText = "Solo Instagram per foto"
+                    )
+                    return@launch
+                }
+
+                val cookieHeader = getCookieHeaderForUrl(rawUrl)
+                if (cookieHeader.isNotBlank()) {
+                    appendLog("[SESSIONE] Header Cookie applicato alla richiesta immagini.")
+                }
+
+                val imageUrls = extractImageUrlsFromPage(rawUrl, cookieHeader)
                 appendLog("[IMMAGINI] Trovati ${imageUrls.size} URL candidati.")
 
                 var savedCount = 0
@@ -297,7 +336,7 @@ class DownloadForegroundService : Service() {
                         indeterminate = false
                     )
 
-                    val downloaded = downloadSingleImage(imgUrl, workDir, index + 1, rawUrl)
+                    val downloaded = downloadSingleImage(imgUrl, workDir, index + 1, rawUrl, cookieHeader)
                     if (downloaded != null) {
                         savedCount++
                     }
@@ -319,7 +358,7 @@ class DownloadForegroundService : Service() {
                 )
                 if (savedCount == 0) {
                     appendLog(
-                        "[AVVISO] Nessuna immagine scaricabile trovata (su pagine dinamiche/Instagram il server può bloccare l'accesso senza sessione o caricare i media via JS)."
+                        "[AVVISO] Nessuna immagine scaricabile trovata (su Instagram il server può bloccare l'accesso senza sessione o caricare i media via JS)."
                     )
                 }
             } catch (e: Exception) {
@@ -336,7 +375,96 @@ class DownloadForegroundService : Service() {
         }
     }
 
-    private fun extractImageUrlsFromPage(pageUrl: String): List<String> {
+    private fun isInstagramUrl(rawUrl: String): Boolean {
+        val host = runCatching { URI(rawUrl).host.orEmpty().lowercase() }.getOrDefault("")
+        return host == "instagram.com" ||
+            host.endsWith(".instagram.com") ||
+            host == "instagr.am" ||
+            host.endsWith(".instagr.am")
+    }
+
+    private fun buildCookieFileFromWebView(targetUrl: String, workDir: File): File? {
+        return runCatching {
+            val cookieManager = CookieManager.getInstance()
+            cookieManager.flush()
+
+            val hosts = LinkedHashSet<String>().apply {
+                add("https://www.instagram.com/")
+                add("https://instagram.com/")
+                add("https://www.facebook.com/")
+                add("https://m.facebook.com/")
+                add("https://facebook.com/")
+                runCatching {
+                    val uri = URI(targetUrl)
+                    val scheme = uri.scheme ?: "https"
+                    val host = uri.host
+                    if (!host.isNullOrBlank()) {
+                        add("$scheme://$host/")
+                    }
+                }
+            }
+
+            val entries = mutableListOf<String>()
+            val seenPairs = LinkedHashSet<String>()
+
+            for (probeUrl in hosts) {
+                val rawCookieHeader = cookieManager.getCookie(probeUrl).orEmpty()
+                if (rawCookieHeader.isBlank()) continue
+
+                val domain = runCatching { URI(probeUrl).host.orEmpty() }
+                    .getOrDefault("")
+                    .removePrefix("www.")
+                    .removePrefix("m.")
+                if (domain.isBlank()) continue
+
+                val dotDomain = if (domain.startsWith(".")) domain else ".$domain"
+
+                rawCookieHeader.split(";").forEach { part ->
+                    val trimmed = part.trim()
+                    val eqIdx = trimmed.indexOf('=')
+                    if (eqIdx > 0) {
+                        val name = trimmed.substring(0, eqIdx).trim()
+                        val value = trimmed.substring(eqIdx + 1).trim()
+                        val dedupKey = "$dotDomain\vert{}$name"
+                        if (name.isNotEmpty() && seenPairs.add(dedupKey)) {
+                            entries.add("$dotDomain\tTRUE\t/\tTRUE\t1893456000\t$name\t$value")
+                        }
+                    }
+                }
+            }
+
+            if (entries.isEmpty()) return@runCatching null
+
+            val cookieFile = File(workDir, "fgm_cookies.txt")
+            val content = buildString {
+                appendLine("# Netscape HTTP Cookie File")
+                entries.forEach { appendLine(it) }
+            }
+            cookieFile.writeText(content)
+            cookieFile
+        }.getOrNull()
+    }
+
+    private fun getCookieHeaderForUrl(targetUrl: String): String {
+        return runCatching {
+            val cm = CookieManager.getInstance()
+            cm.flush()
+            val parts = LinkedHashSet<String>()
+            listOf(
+                targetUrl,
+                "https://www.instagram.com/",
+                "https://www.facebook.com/"
+            ).forEach { probe ->
+                cm.getCookie(probe)?.split(";")?.forEach { cookie ->
+                    val trimmed = cookie.trim()
+                    if (trimmed.isNotEmpty()) parts.add(trimmed)
+                }
+            }
+            parts.joinToString("; ")
+        }.getOrDefault("")
+    }
+
+    private fun extractImageUrlsFromPage(pageUrl: String, cookieHeader: String): List<String> {
         val conn = (URL(pageUrl).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             instanceFollowRedirects = true
@@ -348,6 +476,9 @@ class DownloadForegroundService : Service() {
             )
             setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
             setRequestProperty("Accept-Language", "it-IT,it;q=0.9,en-US;q=0.8,en;q=0.7")
+            if (cookieHeader.isNotBlank()) {
+                setRequestProperty("Cookie", cookieHeader)
+            }
         }
 
         val finalUrl = conn.url?.toString() ?: pageUrl
@@ -414,7 +545,8 @@ class DownloadForegroundService : Service() {
         imgUrl: String,
         outDir: File,
         idx: Int,
-        refererUrl: String
+        refererUrl: String,
+        cookieHeader: String
     ): File? {
         return runCatching {
             val conn = (URL(imgUrl).openConnection() as HttpURLConnection).apply {
@@ -428,6 +560,9 @@ class DownloadForegroundService : Service() {
                 )
                 setRequestProperty("Referer", refererUrl)
                 setRequestProperty("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+                if (cookieHeader.isNotBlank()) {
+                    setRequestProperty("Cookie", cookieHeader)
+                }
             }
 
             val contentType = conn.contentType.orEmpty().lowercase()
@@ -457,105 +592,4 @@ class DownloadForegroundService : Service() {
         }.getOrNull()
     }
 
-    private fun parseAvailableLanguages(output: String): List<String> {
-        val defaultPriority = listOf("it", "en", "es", "fr", "de", "ar")
-        val found = mutableSetOf<String>()
-        val regex = Regex("^([a-zA-Z]{2,3}(?:-[a-zA-Z0-9]+)?)\\s+")
-        output.lines().forEach { line ->
-            val trimmed = line.trim()
-            val match = regex.find(trimmed)
-            if (match != null) {
-                val code = match.groupValues[1].lowercase()
-                if (code !in listOf("language", "info", "warning", "error")) {
-                    found.add(code.substringBefore("-"))
-                }
-            }
-        }
-        val ordered = defaultPriority.filter { it in found } +
-            found.filter { it !in defaultPriority }.sorted()
-        return ordered.ifEmpty { defaultPriority }
-    }
-
-    private fun exportToPublicDownloads(sourceDir: File): List<String> {
-        val savedNames = mutableListOf<String>()
-        val files = sourceDir.listFiles()?.filter { it.isFile } ?: return emptyList()
-
-        for (file in files) {
-            try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    val values = ContentValues().apply {
-                        put(MediaStore.Downloads.DISPLAY_NAME, file.name)
-                        put(
-                            MediaStore.Downloads.RELATIVE_PATH,
-                            Environment.DIRECTORY_DOWNLOADS + "/FGMDownloader"
-                        )
-                        put(MediaStore.Downloads.IS_PENDING, 1)
-                    }
-                    val resolver = applicationContext.contentResolver
-                    val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                    if (uri != null) {
-                        resolver.openOutputStream(uri)?.use { out ->
-                            file.inputStream().use { input -> input.copyTo(out) }
-                        }
-                        values.clear()
-                        values.put(MediaStore.Downloads.IS_PENDING, 0)
-                        resolver.update(uri, values, null, null)
-                        savedNames.add(file.name)
-                    }
-                } else {
-                    @Suppress("DEPRECATION")
-                    val targetDir = File(
-                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                        "FGMDownloader"
-                    ).apply { mkdirs() }
-                    val targetFile = File(targetDir, file.name)
-                    file.copyTo(targetFile, overwrite = true)
-                    MediaScannerConnection.scanFile(
-                        applicationContext,
-                        arrayOf(targetFile.absolutePath),
-                        null,
-                        null
-                    )
-                    savedNames.add(file.name)
-                }
-            } catch (e: Exception) {
-                appendLog("[ERRORE SALVATAGGIO ${file.name}] ${e.message}")
-            }
-        }
-        return savedNames
-    }
-
-    private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "FGMDownloader",
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = "Stato dei download e rilevamento sottotitoli"
-            }
-            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            manager.createNotificationChannel(channel)
-        }
-    }
-
-    private fun buildNotification(
-        text: String,
-        progress: Int = 0,
-        indeterminate: Boolean = false
-    ): Notification {
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("FGMDownloader")
-            .setContentText(text)
-            .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
-            .setProgress(100, progress.coerceIn(0, 100), indeterminate)
-            .build()
-    }
-
-    private fun updateNotification(text: String, progress: Int, indeterminate: Boolean = false) {
-        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.notify(NOTIF_ID, buildNotification(text, progress, indeterminate))
-    }
-}
+    private fun parseAvailable
