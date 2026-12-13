@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.yausername.youtubedl_android.YoutubeDL
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -73,6 +74,32 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private fun triggerYtDlpUpdate(
+    scope: CoroutineScope,
+    context: Context,
+    isRunning: Boolean,
+    isUpdatingEngine: Boolean,
+    setUpdating: (Boolean) -> Unit
+) {
+    if (isUpdatingEngine || isRunning) return
+    scope.launch {
+        setUpdating(true)
+        DownloadForegroundService.appendLog("[UPDATE] Aggiornamento yt-dlp in corso...")
+        withContext(Dispatchers.IO) {
+            try {
+                val status = YoutubeDL.getInstance().updateYoutubeDL(
+                    context,
+                    YoutubeDL.UpdateChannel._NIGHTLY
+                )
+                DownloadForegroundService.appendLog("[UPDATE] Risultato: $status")
+            } catch (e: Exception) {
+                DownloadForegroundService.appendLog("[UPDATE ERRORE] ${e.message}")
+            }
+        }
+        setUpdating(false)
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FGMDownloaderScreen(initialUrl: String) {
@@ -105,6 +132,13 @@ fun FGMDownloaderScreen(initialUrl: String) {
             DownloadForegroundService.appendLog("[ERRORE MOTORE] ${FGMApp.initError}")
         } else {
             DownloadForegroundService.appendLog("FGMDownloader v14 Android pronto. Destinazione: Download/FGMDownloader")
+            triggerYtDlpUpdate(
+                scope = scope,
+                context = context,
+                isRunning = uiState.isRunning,
+                isUpdatingEngine = isUpdatingEngine,
+                setUpdating = { isUpdatingEngine = it }
+            )
         }
     }
 
@@ -134,22 +168,13 @@ fun FGMDownloaderScreen(initialUrl: String) {
                     IconButton(
                         enabled = !isUpdatingEngine && !uiState.isRunning,
                         onClick = {
-                            scope.launch {
-                                isUpdatingEngine = true
-                                DownloadForegroundService.appendLog("[UPDATE] Aggiornamento yt-dlp in corso...")
-                                withContext(Dispatchers.IO) {
-                                    try {
-                                        val status = YoutubeDL.getInstance().updateYoutubeDL(
-                                            context,
-                                            YoutubeDL.UpdateChannel._NIGHTLY
-                                        )
-                                        DownloadForegroundService.appendLog("[UPDATE] Risultato: $status")
-                                    } catch (e: Exception) {
-                                        DownloadForegroundService.appendLog("[UPDATE ERRORE] ${e.message}")
-                                    }
-                                }
-                                isUpdatingEngine = false
-                            }
+                            triggerYtDlpUpdate(
+                                scope = scope,
+                                context = context,
+                                isRunning = uiState.isRunning,
+                                isUpdatingEngine = isUpdatingEngine,
+                                setUpdating = { isUpdatingEngine = it }
+                            )
                         }
                     ) {
                         Icon(Icons.Default.SystemUpdate, contentDescription = "Aggiorna yt-dlp")
