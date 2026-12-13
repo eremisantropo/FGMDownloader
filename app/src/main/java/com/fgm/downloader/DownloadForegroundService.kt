@@ -118,6 +118,20 @@ class DownloadForegroundService : Service() {
         serviceScope.cancel()
     }
 
+    private fun logFriendlyHintIfAuthError(rawError: String?) {
+        val msg = rawError.orEmpty().lowercase()
+        if ("login" in msg || "cookies" in msg || "rate-limit" in msg ||
+            "401" in msg || "403" in msg || "private" in msg || "empty media response" in msg
+        ) {
+            appendLog("--------------------------------------------------")
+            appendLog("[COSA FARE] Questo contenuto richiede l'accesso al tuo account.")
+            appendLog("1. Tocca 'Cattura .m3u8/.mp4' qui sopra.")
+            appendLog("2. Tocca 'Login Instagram' o 'Login Facebook' ed entra.")
+            appendLog("3. Tocca 'Salva e Chiudi' e riprova il download (vale per sempre).")
+            appendLog("--------------------------------------------------")
+        }
+    }
+
     private fun runScanSubs(rawUrl: String) {
         currentJob?.cancel()
         currentJob = serviceScope.launch {
@@ -157,6 +171,7 @@ class DownloadForegroundService : Service() {
                 appendLog("[OK] Lingue disponibili: ${foundLangs.joinToString(", ").ifEmpty { "nessuna" }}")
             } catch (e: Exception) {
                 appendLog("[ERRORE] ${e.message}")
+                logFriendlyHintIfAuthError(e.message)
                 _uiState.value = _uiState.value.copy(isRunning = false, statusText = "Errore scansione")
             } finally {
                 workDir.deleteRecursively()
@@ -224,6 +239,7 @@ class DownloadForegroundService : Service() {
                 }
             } catch (e: Exception) {
                 appendLog("[ERRORE] ${e.message}")
+                logFriendlyHintIfAuthError(e.message)
                 _uiState.value = _uiState.value.copy(isRunning = false, statusText = "Errore download")
             } finally {
                 workDir.deleteRecursively()
@@ -274,10 +290,16 @@ class DownloadForegroundService : Service() {
                     statusText = if (exported.isNotEmpty()) "Salvati ${exported.size} file" else "Nessuna immagine salvata"
                 )
                 if (savedCount == 0) {
-                    appendLog("[AVVISO] Nessuna immagine trovata. Se serve login, usa 'Cattura .m3u8/.mp4' per accedere.")
+                    appendLog("--------------------------------------------------")
+                    appendLog("[COSA FARE] Nessuna immagine scaricata (probabile contenuto protetto da login).")
+                    appendLog("1. Tocca 'Cattura .m3u8/.mp4' qui sopra.")
+                    appendLog("2. Tocca 'Login Instagram' o 'Login Facebook' ed entra.")
+                    appendLog("3. Tocca 'Salva e Chiudi' e riprova 'Immagini'.")
+                    appendLog("--------------------------------------------------")
                 }
             } catch (e: Exception) {
                 appendLog("[ERRORE IMMAGINI] ${e.message}")
+                logFriendlyHintIfAuthError(e.message)
                 _uiState.value = _uiState.value.copy(isRunning = false, statusText = "Errore immagini")
             } finally {
                 workDir.deleteRecursively()
