@@ -113,6 +113,8 @@ fun FGMDownloaderScreen(initialUrl: String) {
     var embedSubs by remember { mutableStateOf(true) }
     var subMenuExpanded by remember { mutableStateOf(false) }
     var showSnifferDialog by remember { mutableStateOf(false) }
+    var showAdvanced by remember { mutableStateOf(false) }
+    var showAccounts by remember { mutableStateOf(false) }
     var isUpdatingEngine by remember { mutableStateOf(false) }
 
     var previewPage by remember { mutableStateOf<String?>(null) }
@@ -162,6 +164,25 @@ fun FGMDownloaderScreen(initialUrl: String) {
                 DownloadForegroundService.appendLog("[SNIFFER] Selezionato stream: $interceptedUrl")
             },
             onDismiss = { showSnifferDialog = false }
+        )
+    }
+
+    if (showAccounts) {
+        AlertDialog(
+            onDismissRequest = { showAccounts = false },
+            title = { Text("Accesso account") },
+            text = {
+                Column {
+                    listOf("Instagram" to "https://www.instagram.com/accounts/login/", "X" to "https://x.com/i/flow/login", "Facebook" to "https://www.facebook.com/login/", "Threads" to "https://www.threads.net/login").forEach { (name, url) ->
+                        TextButton(onClick = {
+                            showAccounts = false
+                            context.startActivity(LoginActivity.newIntent(context, url))
+                        }) { Text(name) }
+                    }
+                    Text("L'accesso dipende dal supporto del sito al browser integrato.")
+                }
+            },
+            confirmButton = { TextButton(onClick = { showAccounts = false }) { Text("Chiudi") } }
         )
     }
 
@@ -221,6 +242,13 @@ fun FGMDownloaderScreen(initialUrl: String) {
                 }
             )
 
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { showAccounts = true }) { Text("Account") }
+                TextButton(onClick = { showAdvanced = !showAdvanced }) {
+                    Text(if (showAdvanced) "Nascondi avanzate" else "Avanzate")
+                }
+            }
+            if (showAdvanced) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -297,8 +325,10 @@ fun FGMDownloaderScreen(initialUrl: String) {
                 ) {
                     Icon(Icons.Default.Language, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Cattura .m3u8/.mp4")
+                    Text("Sniffer")
                 }
+            }
+
             }
 
             Row(
