@@ -120,8 +120,7 @@ class DownloadForegroundService : Service() {
                     if (line.isNotBlank()) appendLog(line)
                 }
 
-                val output = response.out + "
-" + response.err
+                val output = response.out + "\n" + response.err
                 val foundLangs = parseAvailableLanguages(output)
                 val finalOptions = (listOf("NESSUNO") + foundLangs).distinct()
 
@@ -153,7 +152,7 @@ class DownloadForegroundService : Service() {
                 statusText = "Avvio download..."
             )
             appendLog("=== AVVIO DOWNLOAD v13 ===")
-            appendLog("URL: $rawUrl | Sub: $subLang | Incorpora: $embedSubs")
+            appendLog("URL: $rawUrl | Sub: $subLang \vert{} Incorpora:$embedSubs")
 
             val workDir = File(cacheDir, "fgm_work_${System.currentTimeMillis()}").apply { mkdirs() }
 
@@ -181,7 +180,7 @@ class DownloadForegroundService : Service() {
                 YoutubeDL.getInstance().execute(request, PROCESS_ID) { progress, etaInSeconds, line ->
                     if (progress >= 0f) {
                         val normalized = (progress / 100f).coerceIn(0f, 1f)
-                        val status = "Scaricamento: ${progress.toInt()}% (ETA: ${etaInSeconds}s)"
+                        val status = "Scaricamento: ${progress.toInt()}\% (ETA:${etaInSeconds}s)"
                         _uiState.value = _uiState.value.copy(
                             progress = normalized,
                             statusText = status
@@ -246,75 +245,4 @@ class DownloadForegroundService : Service() {
         val savedNames = mutableListOf<String>()
         val files = sourceDir.listFiles()?.filter { it.isFile } ?: return emptyList()
 
-        for (file in files) {
-            val mimeType = when (file.extension.lowercase()) {
-                "mp4" -> "video/mp4"
-                "mkv" -> "video/x-matroska"
-                "webm" -> "video/webm"
-                "srt" -> "application/x-subrip"
-                else -> "application/octet-stream"
-            }
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val values = ContentValues().apply {
-                    put(MediaStore.Downloads.DISPLAY_NAME, file.name)
-                    put(MediaStore.Downloads.MIME_TYPE, mimeType)
-                    put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/FGMDownloader")
-                    put(MediaStore.Downloads.IS_PENDING, 1)
-                }
-                val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                if (uri != null) {
-                    contentResolver.openOutputStream(uri)?.use { out ->
-                        file.inputStream().use { input -> input.copyTo(out) }
-                    }
-                    values.clear()
-                    values.put(MediaStore.Downloads.IS_PENDING, 0)
-                    contentResolver.update(uri, values, null, null)
-                    savedNames.add(file.name)
-                }
-            } else {
-                val destDir = File(
-                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                    "FGMDownloader"
-                ).apply { mkdirs() }
-                val destFile = File(destDir, file.name)
-                file.copyTo(destFile, overwrite = true)
-                MediaScannerConnection.scanFile(this, arrayOf(destFile.absolutePath), arrayOf(mimeType), null)
-                savedNames.add(file.name)
-            }
-        }
-        return savedNames
-    }
-
-    private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "Download FGMDownloader",
-                NotificationManager.IMPORTANCE_LOW
-            )
-            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            manager.createNotificationChannel(channel)
-        }
-    }
-
-    private fun buildNotification(text: String, progress: Int = -1) =
-        NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("FGMDownloader")
-            .setContentText(text)
-            .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setOngoing(true)
-            .apply {
-                if (progress in 0..100) {
-                    setProgress(100, progress, false)
-                } else {
-                    setProgress(0, 0, true)
-                }
-            }
-            .build()
-
-    private fun updateNotification(text: String, progress: Int) {
-        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.notify(NOTIF_ID, buildNotification(text, progress))
-    }
-}
+        for (file in files
