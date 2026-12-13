@@ -27,8 +27,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import java.io.File
 
-private const val ANDROID_MOBILE_UA =
-    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+private const val DESKTOP_UA =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
 private const val IPHONE_SAFARI_UA =
     "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1"
@@ -90,7 +90,7 @@ fun StreamSnifferDialog(
         ) {
             Column(modifier = Modifier.padding(10.dp)) {
                 Text(
-                    text = "Accesso Account / Sniffer v9",
+                    text = "Accesso Account / Sniffer v10",
                     style = MaterialTheme.typography.titleMedium
                 )
                 Text(
@@ -128,7 +128,7 @@ fun StreamSnifferDialog(
                                 stopLoading()
                                 settings.useWideViewPort = true
                                 settings.loadWithOverviewMode = true
-                                settings.userAgentString = ANDROID_MOBILE_UA
+                                settings.userAgentString = DESKTOP_UA
                                 loadUrl("https://x.com/i/flow/login")
                             }
                         },
@@ -295,7 +295,7 @@ fun StreamSnifferDialog(
                                 settings.userAgentString = if (isIgUrl) {
                                     IPHONE_SAFARI_UA
                                 } else {
-                                    ANDROID_MOBILE_UA
+                                    DESKTOP_UA
                                 }
 
                                 CookieManager.getInstance().setAcceptCookie(true)
@@ -315,7 +315,7 @@ fun StreamSnifferDialog(
                                         if (lowerTarget.contains("instagram.com")) {
                                             view?.settings?.userAgentString = IPHONE_SAFARI_UA
                                         } else if (lowerTarget.contains("x.com") || lowerTarget.contains("twitter.com")) {
-                                            view?.settings?.userAgentString = ANDROID_MOBILE_UA
+                                            view?.settings?.userAgentString = DESKTOP_UA
                                         }
                                         return false
                                     }
