@@ -14,7 +14,6 @@ import android.provider.MediaStore
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
-import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.core.app.NotificationCompat
@@ -81,18 +80,12 @@ object DownloadServiceHelpers {
         }.getOrDefault(current)
     }
 
-    /**
-     * Paracadute automatico per Instagram/Facebook quando yt-dlp viene bloccato:
-     * 1. Prova l'endpoint /embed/ pubblico (senza login)
-     * 2. Se non basta, apre una WebView invisibile per 9 secondi per catturare il flusso video reale
-     */
     fun resolveMetaDirectVideoFallback(context: Context, pageUrl: String): String? {
         val lower = pageUrl.lowercase()
         if ("instagram.com" !in lower && "facebook.com" !in lower && "fb.watch" !in lower) {
             return null
         }
 
-        // Tentativo A: Endpoint /embed/ per Instagram (spesso restituisce video_url in chiaro senza login)
         if ("instagram.com" in lower) {
             val shortcodeMatch = Regex("""instagram\.com/(?:reel|reels|p|tv)/([A-Za-z0-9_-]+)""").find(pageUrl)
             if (shortcodeMatch != null) {
@@ -103,11 +96,9 @@ object DownloadServiceHelpers {
             }
         }
 
-        // Tentativo B: Parsing HTML diretto con header browser desktop
         val directFromHtml = extractVideoUrlFromHtml(pageUrl)
         if (!directFromHtml.isNullOrBlank()) return directFromHtml
 
-        // Tentativo C: WebView invisibile in background per intercettare .mp4/.m3u8
         return sniffStreamHeadless(context, pageUrl)
     }
 
