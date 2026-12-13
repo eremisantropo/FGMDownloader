@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.clickable
@@ -18,6 +19,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 
+private const val CHROME_ANDROID_UA =
+    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun StreamSnifferDialog(
@@ -26,6 +30,7 @@ fun StreamSnifferDialog(
     onDismiss: () -> Unit
 ) {
     val detectedStreams = remember { mutableStateListOf<String>() }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -33,20 +38,42 @@ fun StreamSnifferDialog(
             tonalElevation = 6.dp,
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.85f)
+                .fillMaxHeight(0.88f)
         ) {
-            Column(modifier = Modifier.padding(16.dp)) {
+            Column(modifier = Modifier.padding(14.dp)) {
                 Text(
-                    text = "Sniffer / Login Sessione",
+                    text = "Browser Sessione / Sniffer",
                     style = MaterialTheme.typography.titleMedium
                 )
                 Text(
-                    text = "Avvia il video oppure accedi a Facebook/Instagram e poi chiudi:",
+                    text = "Se un link chiede l'accesso, usa i tasti rapidi qui sotto per fare login una sola volta, poi premi 'Salva e Chiudi':",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(6.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { webViewRef?.loadUrl("https://www.instagram.com/accounts/login/") },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text("Login Instagram", style = MaterialTheme.typography.labelSmall)
+                    }
+                    OutlinedButton(
+                        onClick = { webViewRef?.loadUrl("https://m.facebook.com/login.php") },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text("Login Facebook", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
 
                 if (detectedStreams.isNotEmpty()) {
                     Text(
@@ -57,13 +84,13 @@ fun StreamSnifferDialog(
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 150.dp)
+                            .heightIn(max = 130.dp)
                     ) {
                         items(detectedStreams) { streamUrl ->
                             Card(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(vertical = 4.dp)
+                                    .padding(vertical = 3.dp)
                                     .clickable { onStreamSelected(streamUrl) }
                             ) {
                                 Text(
@@ -76,7 +103,7 @@ fun StreamSnifferDialog(
                             }
                         }
                     }
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
                 }
 
                 AndroidView(
@@ -84,10 +111,29 @@ fun StreamSnifferDialog(
                         WebView(context).apply {
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
+                            settings.databaseEnabled = true
+                            settings.useWideViewPort = true
+                            settings.loadWithOverviewMode = true
+                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                             settings.mediaPlaybackRequiresUserGesture = false
+                            settings.userAgentString = CHROME_ANDROID_UA
+
                             CookieManager.getInstance().setAcceptCookie(true)
                             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+
                             webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(
+                                    view: WebView?,
+                                    request: WebResourceRequest?
+                                ): Boolean {
+                                    val target = request?.url?.toString().orEmpty()
+                                    // Blocca i tentativi di aprire l'app nativa (es. instagram:// o fb://)
+                                    if (!target.startsWith("http://") && !target.startsWith("https://")) {
+                                        return true
+                                    }
+                                    return false
+                                }
+
                                 override fun shouldInterceptRequest(
                                     view: WebView?,
                                     request: WebResourceRequest?
@@ -107,6 +153,7 @@ fun StreamSnifferDialog(
                                     return super.shouldInterceptRequest(view, request)
                                 }
                             }
+                            webViewRef = this
                             loadUrl(pageUrl)
                         }
                     },
@@ -121,11 +168,11 @@ fun StreamSnifferDialog(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End
                 ) {
-                    TextButton(onClick = {
+                    Button(onClick = {
                         CookieManager.getInstance().flush()
                         onDismiss()
                     }) {
-                        Text("Chiudi e salva sessione")
+                        Text("Salva e Chiudi")
                     }
                 }
             }
