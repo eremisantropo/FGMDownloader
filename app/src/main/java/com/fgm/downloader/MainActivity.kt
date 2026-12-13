@@ -24,6 +24,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -114,6 +115,10 @@ fun FGMDownloaderScreen(initialUrl: String) {
     var showSnifferDialog by remember { mutableStateOf(false) }
     var isUpdatingEngine by remember { mutableStateOf(false) }
 
+    var previewPage by remember { mutableStateOf<String?>(null) }
+    previewPage?.let { page ->
+        PhotoSelectionDialog(page, onDismiss = { previewPage = null })
+    }
     val logListState = rememberLazyListState()
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
@@ -325,16 +330,12 @@ fun FGMDownloaderScreen(initialUrl: String) {
                     onClick = {
                         val cleaned = cleanUrl(urlText)
                         urlText = cleaned
-                        val intent = Intent(context, DownloadForegroundService::class.java).apply {
-                            action = DownloadForegroundService.ACTION_DOWNLOAD_IMAGES
-                            putExtra(DownloadForegroundService.EXTRA_URL, cleaned)
-                        }
-                        ContextCompat.startForegroundService(context, intent)
+                        previewPage = cleaned
                     }
                 ) {
                     Icon(Icons.Default.Collections, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Immagini")
+                    Text("Analizza foto")
                 }
 
                 if (uiState.isRunning) {
@@ -407,5 +408,108 @@ fun FGMDownloaderScreen(initialUrl: String) {
                 }
             }
         }
+    }
+}
+
+
+@Composable
+private fun PhotoSelectionDialog(page: String, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var urls by remember(page) { mutableStateOf<List<String>>(emptyList()) }
+    var selected by remember(page) { mutableStateOf<Set<String>>(emptySet()) }
+    var loading by remember(page) { mutableStateOf(true) }
+    var saving by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf("") }
+    LaunchedEffect(page) {
+        try {
+            urls = withContext(Dispatchers.IO) {
+                DownloadServiceHelpers.extractImageUrlsFromPage(page, "")
+            }
+            selected = urls.toSet()
+            if (urls.isEmpty()) message = "Nessuna foto rilevata nel post."
+        } catch (e: Exception) {
+            message = "Analisi non riuscita: " + (e.message ?: "errore")
+        } finally { loading = false }
+    }
+    AlertDialog(
+        onDismissRequest = { if (!saving) onDismiss() },
+        title = { Text("Fotografie del post") },
+        text = {
+            Column {
+                if (loading || saving) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (message.isNotBlank()) Text(message)
+                if (urls.isNotEmpty()) {
+                    TextButton(onClick = { selected = if (selected.size == urls.size) emptySet() else urls.toSet() }, enabled = !saving) {
+                        Text(if (selected.size == urls.size) "Deseleziona tutte" else "Seleziona tutte")
+                    }
+                    LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                        items(urls) { url ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = url in selected, enabled = !saving, onCheckedChange = {
+                                    selected = if (it) selected + url else selected - url
+                                })
+                                PhotoThumbnail(url, page)
+                                Text("Foto ${urls.indexOf(url) + 1}", Modifier.padding(8.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = !loading && !saving && selected.isNotEmpty(), onClick = {
+                val chosen = urls.filter { it in selected }
+                saving = true
+                scope.launch {
+                    try {
+                        val count = withContext(Dispatchers.IO) {
+                            val dir = java.io.File(context.cacheDir, "fgm_selected_" + System.nanoTime()).apply { mkdirs() }
+                            try {
+                                chosen.forEachIndexed { index, url ->
+                                    DownloadServiceHelpers.downloadSingleImage(url, dir, index + 1, page, "")
+                                }
+                                DownloadServiceHelpers.exportToPublicDownloads(context, dir).size
+                            } finally { dir.deleteRecursively() }
+                        }
+                        message = "Salvate $count di ${chosen.size} foto in Download/FGMDownloader"
+                        DownloadForegroundService.appendLog(message)
+                    } catch (e: Exception) {
+                        message = "Errore salvataggio: " + (e.message ?: "errore")
+                    } finally { saving = false }
+                }
+            }) { Text("Scarica (${selected.size})") }
+        },
+        dismissButton = { TextButton(enabled = !saving, onClick = onDismiss) { Text("Chiudi") } }
+    )
+}
+
+@Composable
+private fun PhotoThumbnail(url: String, page: String) {
+    var bitmap by remember(url) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    LaunchedEffect(url) {
+        bitmap = withContext(Dispatchers.IO) {
+            runCatching {
+                val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+                try {
+                    conn.instanceFollowRedirects = false
+                    conn.connectTimeout = 10000
+                    conn.readTimeout = 10000
+                    conn.setRequestProperty("User-Agent", DownloadServiceHelpers.MOBILE_USER_AGENT)
+                    conn.setRequestProperty("Referer", page)
+                    conn.inputStream.use {
+                        android.graphics.BitmapFactory.decodeStream(it, null,
+                            android.graphics.BitmapFactory.Options().apply { inSampleSize = 4 })
+                    }
+                } finally { conn.disconnect() }
+            }.getOrNull()
+        }
+    }
+    val image = bitmap
+    if (image != null) {
+        androidx.compose.foundation.Image(bitmap = image.asImageBitmap(), contentDescription = "Anteprima foto",
+            modifier = Modifier.size(88.dp), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+    } else {
+        Icon(Icons.Default.Collections, contentDescription = "Anteprima non disponibile", modifier = Modifier.size(88.dp))
     }
 }
