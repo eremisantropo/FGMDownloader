@@ -375,22 +375,26 @@ object DownloadServiceHelpers {
 
     fun extractImageUrlsFromPage(pageUrl: String, cookieHeader: String): List<String> {
         val conn = (URL(pageUrl).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            instanceFollowRedirects = true
+            instanceFollowRedirects = false
             connectTimeout = 15000
             readTimeout = 15000
             setRequestProperty("User-Agent", MOBILE_USER_AGENT)
-            setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-            setRequestProperty("Accept-Language", "it-IT,it;q=0.9,en-US;q=0.8,en;q=0.7")
-            if (cookieHeader.isNotBlank()) setRequestProperty("Cookie", cookieHeader)
+            val scopedCookie = CookieManager.getInstance().getCookie(pageUrl)
+            if (!scopedCookie.isNullOrBlank()) setRequestProperty("Cookie", scopedCookie)
         }
-        val finalUrl = conn.url?.toString() ?: pageUrl
-        val rawText = conn.inputStream.bufferedReader().use { it.readText() }
-        conn.disconnect()
-
+        val finalUrl = pageUrl
+        val rawText = try { conn.inputStream.bufferedReader().use { it.readText() } } finally { conn.disconnect() }
         val host = URI(pageUrl).host.orEmpty().lowercase()
         if (host == "instagram.com" || host.endsWith(".instagram.com")) {
-            return extractInstagramMedia(pageUrl, rawText).filter { !it.isVideo }.map { it.url }
+            val found = extractInstagramMedia(pageUrl, rawText).filter { !it.isVideo }.map { it.url }
+            if (found.isNotEmpty()) return found
+            // Only use the post's Open Graph image when structured media is unavailable.
+            return Regex("""<meta\b[^>]*>""", RegexOption.IGNORE_CASE).findAll(rawText)
+                .mapNotNull { match ->
+                    val attrs = Regex("""([\w:-]+)\s*=\s*["']([^"']*)["']""").findAll(match.value)
+                        .associate { it.groupValues[1].lowercase() to it.groupValues[2] }
+                    if (attrs["property"] == "og:image") attrs["content"]?.replace("&amp;", "&") else null
+                }.filter { it.startsWith("https://") }.distinct().take(1).toList()
         }
 
         val unescaped = rawText.replace("\\/", "/").replace("\\u0026", "&").replace("&amp;", "&")
@@ -439,7 +443,7 @@ object DownloadServiceHelpers {
                 readTimeout = 15000
                 setRequestProperty("User-Agent", MOBILE_USER_AGENT)
                 setRequestProperty("Referer", refererUrl)
-                if (cookieHeader.isNotBlank()) setRequestProperty("Cookie", cookieHeader)
+                CookieManager.getInstance().getCookie(imageUrl)?.let { setRequestProperty("Cookie", it) }
             }
             if (conn.responseCode !in 200..299) {
                 conn.disconnect()
@@ -452,7 +456,7 @@ object DownloadServiceHelpers {
             }
             val bytes = conn.inputStream.use { it.readBytes() }
             conn.disconnect()
-            if (bytes.size < 15 * 1024) return@runCatching null
+            if (bytes.isEmpty()) return@runCatching null
 
             val ext = when {
                 "png" in contentType || imageUrl.contains(".png", true) -> "png"
