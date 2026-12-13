@@ -323,8 +323,7 @@ fun FGMDownloaderScreen(initialUrl: String) {
                 Row {
                     TextButton(onClick = {
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        val allLogs = uiState.logs.joinToString("
-")
+                        val allLogs = uiState.logs.joinToString("\n")
                         clipboard.setPrimaryClip(ClipData.newPlainText("FGMDownloader Logs", allLogs))
                     }) {
                         Text("Copia Log", fontSize = 12.sp)
