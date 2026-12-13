@@ -23,6 +23,7 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
 import java.net.URLDecoder
+import java.net.URLEncoder
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -91,70 +92,61 @@ object DownloadServiceHelpers {
             val shortcodeMatch = Regex("""instagram\.com/(?:reel|reels|p|tv)/([A-Za-z0-9_-]+)""").find(pageUrl)
             if (shortcodeMatch != null) {
                 val shortcode = shortcodeMatch.groupValues[1]
+
+                // 1. Endpoint GraphQL pubblico di Instagram (usato dai web downloader senza login)
+                val graphqlVideo = fetchInstagramGraphQlVideo(shortcode)
+                if (!graphqlVideo.isNullOrBlank()) return graphqlVideo
+
+                // 2. Endpoint /embed/captioned/
                 val embedUrl = "https://www.instagram.com/p/$shortcode/embed/captioned/"
                 val directFromEmbed = extractVideoUrlFromHtml(embedUrl)
                 if (!directFromEmbed.isNullOrBlank()) return directFromEmbed
             }
-
-            val cobaltUrl = resolveViaPublicCobaltApi(pageUrl)
-            if (!cobaltUrl.isNullOrBlank()) return cobaltUrl
         }
 
+        // 3. Parsing HTML diretto con header browser desktop
         val directFromHtml = extractVideoUrlFromHtml(pageUrl)
         if (!directFromHtml.isNullOrBlank()) return directFromHtml
 
+        // 4. Sniffer WebView invisibile in background
         return sniffStreamHeadless(context, pageUrl)
     }
 
-    private fun resolveViaPublicCobaltApi(targetUrl: String): String? {
-        val endpoints = listOf(
-            "https://api.cobalt.tools/",
-            "https://cobalt-api.kwiatekmiki.com/",
-            "https://cobalt.api.timelessnesses.me/"
-        )
-        val payload = JSONObject().apply {
-            put("url", targetUrl)
-            put("videoQuality", "1080")
-            put("filenameStyle", "basic")
-        }.toString()
+    private fun fetchInstagramGraphQlVideo(shortcode: String): String? {
+        return runCatching {
+            val variables = """{"shortcode":"$shortcode","fetch_comment_count":0,"fetch_related_profile_media_count":0,"parent_comment_count":0,"child_comment_count":0,"fetch_like_count":0,"fetch_tagged_user_count":0,"fetch_preview_comment_count":0,"has_threaded_comments":true,"hoisted_comment_id":null,"hoisted_reply_id":null}"""
+            val bodyParams = "av=0&__d=www&__user=0&__a=1&__req=3&dpr=1&__ccg=UNKNOWN&fb_api_caller_class=RelayModern&fb_api_req_friendly_name=PolarisPostActionLoadPostQueryQuery&variables=${URLEncoder.encode(variables, "UTF-8")}&server_timestamps=true&doc_id=10015901848480474"
 
-        for (endpoint in endpoints) {
-            val found = runCatching {
-                val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    doOutput = true
-                    connectTimeout = 9000
-                    readTimeout = 12000
-                    setRequestProperty("Accept", "application/json")
-                    setRequestProperty("Content-Type", "application/json")
-                    setRequestProperty("User-Agent", MOBILE_USER_AGENT)
-                }
-                conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
-                if (conn.responseCode in 200..299) {
-                    val body = conn.inputStream.bufferedReader().use { it.readText() }
-                    conn.disconnect()
-                    val json = JSONObject(body)
-                    val direct = json.optString("url")
-                    if (direct.startsWith("http")) return@runCatching direct
-                    val picker = json.optJSONArray("picker")
-                    if (picker != null && picker.length() > 0) {
-                        for (i in 0 until picker.length()) {
-                            val item = picker.optJSONObject(i)
-                            val itemUrl = item?.optString("url").orEmpty()
-                            if (itemUrl.startsWith("http") && item?.optString("type") == "video") {
-                                return@runCatching itemUrl
-                            }
-                        }
-                    }
-                } else {
-                    conn.disconnect()
-                }
-                null
-            }.getOrNull()
+            val conn = (URL("https://www.instagram.com/api/graphql").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = 12000
+                readTimeout = 12000
+                setRequestProperty("User-Agent", MOBILE_USER_AGENT)
+                setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+                setRequestProperty("X-IG-App-ID", "936619743392459")
+                setRequestProperty("X-FB-Friendly-Name", "PolarisPostActionLoadPostQueryQuery")
+                setRequestProperty("X-ASBD-ID", "129477")
+                setRequestProperty("Sec-Fetch-Site", "same-origin")
+                setRequestProperty("Origin", "https://www.instagram.com")
+                setRequestProperty("Referer", "https://www.instagram.com/p/$shortcode/")
+            }
+            conn.outputStream.use { it.write(bodyParams.toByteArray(Charsets.UTF_8)) }
 
-            if (!found.isNullOrBlank()) return found
-        }
-        return null
+            if (conn.responseCode in 200..299) {
+                val raw = conn.inputStream.bufferedReader().use { it.readText() }
+                conn.disconnect()
+                val clean = raw.replace("\\/", "/").replace("\\u0026", "&")
+                val rx = Regex(""""video_url"\s*:\s*"(https?://[^"]+\.mp4[^"]*)"""")
+                val match = rx.find(clean)?.groupValues?.getOrNull(1)
+                if (!match.isNullOrBlank() && match.startsWith("http")) {
+                    return@runCatching match
+                }
+            } else {
+                conn.disconnect()
+            }
+            null
+        }.getOrNull()
     }
 
     private fun extractVideoUrlFromHtml(targetUrl: String): String? {
