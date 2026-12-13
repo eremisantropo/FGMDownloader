@@ -1,326 +1,493 @@
 package com.fgm.downloader
 
-import android.annotation.SuppressLint
-import android.net.Uri
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.ContentValues
+import android.content.Context
+import android.media.MediaScannerConnection
+import android.os.Build
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
 import android.webkit.CookieManager
-import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
-import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
+import androidx.core.app.NotificationCompat
+import org.json.JSONObject
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URI
+import java.net.URL
+import java.net.URLDecoder
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
-private const val DESKTOP_CHROME_UA =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+object DownloadServiceHelpers {
 
-private const val FIREFOX_DESKTOP_UA =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0"
+    const val CHANNEL_ID = "fgm_downloader_channel"
+    const val NOTIF_ID = 1301
+    const val MOBILE_USER_AGENT =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
-@SuppressLint("SetJavaScriptEnabled")
-@Composable
-fun StreamSnifferDialog(
-    pageUrl: String,
-    onStreamSelected: (String) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val context = LocalContext.current
-    val detectedStreams = remember { mutableStateListOf<String>() }
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
-    var infoBanner by remember { mutableStateOf("Accedi una sola volta con i tasti qui sotto, poi premi 'Salva e Chiudi':") }
-    var showAdvancedBox by remember { mutableStateOf(false) }
-    var igTokenInput by remember { mutableStateOf("") }
+    fun normalizeAndResolveUrl(raw: String): String {
+        var current = raw.trim()
 
-    val cookieFilePicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            runCatching {
-                val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
-                if (text.isNotBlank()) {
-                    File(context.filesDir, "manual_cookies.txt").writeText(text)
-                    infoBanner = "File cookies.txt salvato! Premi Salva e Chiudi."
-                    DownloadForegroundService.appendLog("[SESSIONE] File manual_cookies.txt importato.")
-                }
-            }.onFailure {
-                infoBanner = "Errore lettura file: ${it.message}"
+        if (current.contains("l.facebook.com/l.php") || current.contains("lm.facebook.com/l.php")) {
+            val match = Regex("""[?&]u=([^&]+)""").find(current)
+            if (match != null) {
+                current = runCatching {
+                    URLDecoder.decode(match.groupValues[1], "UTF-8")
+                }.getOrDefault(current)
             }
+        }
+
+        val lower = current.lowercase()
+        val needsRedirect = lower.contains("fb.watch") ||
+            lower.contains("/share/") ||
+            lower.contains("vm.tiktok.com") ||
+            lower.contains("vt.tiktok.com") ||
+            lower.contains("bit.ly/") ||
+            lower.contains("t.co/")
+
+        if (needsRedirect) {
+            runCatching {
+                val conn = (URL(current).openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = true
+                    connectTimeout = 8000
+                    readTimeout = 8000
+                    setRequestProperty("User-Agent", MOBILE_USER_AGENT)
+                }
+                conn.responseCode
+                val resolved = conn.url?.toString()
+                conn.disconnect()
+                if (!resolved.isNullOrBlank() && resolved.startsWith("http")) {
+                    current = resolved
+                }
+            }
+        }
+
+        return runCatching {
+            val uri = URI(current)
+            val query = uri.rawQuery ?: return@runCatching current
+            val blocked = setOf("igsh", "igshid", "fbclid", "mibextid", "utm_source", "utm_medium", "utm_campaign", "ref")
+            val filtered = query.split("&")
+                .filter { it.substringBefore("=").lowercase() !in blocked }
+                .joinToString("&")
+            URI(uri.scheme, uri.authority, uri.path, filtered.ifEmpty { null }, null).toString()
+        }.getOrDefault(current)
+    }
+
+    fun resolveMetaDirectVideoFallback(context: Context, pageUrl: String): String? {
+        val lower = pageUrl.lowercase()
+        if ("instagram.com" !in lower && "facebook.com" !in lower && "fb.watch" !in lower) {
+            return null
+        }
+
+        if ("instagram.com" in lower) {
+            val shortcodeMatch = Regex("""instagram\.com/(?:reel|reels|p|tv)/([A-Za-z0-9_-]+)""").find(pageUrl)
+            if (shortcodeMatch != null) {
+                val shortcode = shortcodeMatch.groupValues[1]
+                val embedUrl = "https://www.instagram.com/p/$shortcode/embed/captioned/"
+                val directFromEmbed = extractVideoUrlFromHtml(embedUrl)
+                if (!directFromEmbed.isNullOrBlank()) return directFromEmbed
+            }
+
+            val cobaltUrl = resolveViaPublicCobaltApi(pageUrl)
+            if (!cobaltUrl.isNullOrBlank()) return cobaltUrl
+        }
+
+        val directFromHtml = extractVideoUrlFromHtml(pageUrl)
+        if (!directFromHtml.isNullOrBlank()) return directFromHtml
+
+        return sniffStreamHeadless(context, pageUrl)
+    }
+
+    private fun resolveViaPublicCobaltApi(targetUrl: String): String? {
+        val endpoints = listOf(
+            "https://api.cobalt.tools/",
+            "https://cobalt-api.kwiatekmiki.com/",
+            "https://cobalt.api.timelessnesses.me/"
+        )
+        val payload = JSONObject().apply {
+            put("url", targetUrl)
+            put("videoQuality", "1080")
+            put("filenameStyle", "basic")
+        }.toString()
+
+        for (endpoint in endpoints) {
+            val found = runCatching {
+                val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    connectTimeout = 9000
+                    readTimeout = 12000
+                    setRequestProperty("Accept", "application/json")
+                    setRequestProperty("Content-Type", "application/json")
+                    setRequestProperty("User-Agent", MOBILE_USER_AGENT)
+                }
+                conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+                if (conn.responseCode in 200..299) {
+                    val body = conn.inputStream.bufferedReader().use { it.readText() }
+                    conn.disconnect()
+                    val json = JSONObject(body)
+                    val direct = json.optString("url")
+                    if (direct.startsWith("http")) return@runCatching direct
+                    val picker = json.optJSONArray("picker")
+                    if (picker != null && picker.length() > 0) {
+                        for (i in 0 until picker.length()) {
+                            val item = picker.optJSONObject(i)
+                            val itemUrl = item?.optString("url").orEmpty()
+                            if (itemUrl.startsWith("http") && item?.optString("type") == "video") {
+                                return@runCatching itemUrl
+                            }
+                        }
+                    }
+                } else {
+                    conn.disconnect()
+                }
+                null
+            }.getOrNull()
+
+            if (!found.isNullOrBlank()) return found
+        }
+        return null
+    }
+
+    private fun extractVideoUrlFromHtml(targetUrl: String): String? {
+        return runCatching {
+            val conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                instanceFollowRedirects = true
+                connectTimeout = 12000
+                readTimeout = 12000
+                setRequestProperty("User-Agent", MOBILE_USER_AGENT)
+                setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                setRequestProperty("Accept-Language", "it-IT,it;q=0.9,en-US;q=0.8,en;q=0.7")
+                setRequestProperty("Sec-Fetch-Mode", "navigate")
+            }
+            val html = conn.inputStream.bufferedReader().use { it.readText() }
+            conn.disconnect()
+
+            val clean = html.replace("\\/", "/").replace("\\u0026", "&").replace("&amp;", "&")
+            val patterns = listOf(
+                Regex(""""video_url"\s*:\s*"(https?://[^"]+\.mp4[^"]*)""""),
+                Regex(""""browser_native_hd_url"\s*:\s*"(https?://[^"]+\.mp4[^"]*)""""),
+                Regex(""""browser_native_sd_url"\s*:\s*"(https?://[^"]+\.mp4[^"]*)""""),
+                Regex(""""playable_url_quality_hd"\s*:\s*"(https?://[^"]+\.mp4[^"]*)""""),
+                Regex(""""playable_url"\s*:\s*"(https?://[^"]+\.mp4[^"]*)""""),
+                Regex("""<meta\s+property=["']og:video(?::secure_url)?["']\s+content=["'](https?://[^"']+)["']""", RegexOption.IGNORE_CASE)
+            )
+            for (rx in patterns) {
+                val found = rx.find(clean)?.groupValues?.getOrNull(1)
+                if (!found.isNullOrBlank() && found.startsWith("http")) {
+                    return@runCatching found
+                }
+            }
+            null
+        }.getOrNull()
+    }
+
+    private fun sniffStreamHeadless(context: Context, pageUrl: String): String? {
+        var capturedUrl: String? = null
+        val latch = CountDownLatch(1)
+        val mainHandler = Handler(Looper.getMainLooper())
+        var webView: WebView? = null
+
+        mainHandler.post {
+            runCatching {
+                webView = WebView(context.applicationContext).apply {
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    settings.mediaPlaybackRequiresUserGesture = false
+                    settings.userAgentString = MOBILE_USER_AGENT
+                    CookieManager.getInstance().setAcceptCookie(true)
+                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                            val u = request?.url?.toString().orEmpty()
+                            return !u.startsWith("http://") && !u.startsWith("https://")
+                        }
+
+                        override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                            val u = request?.url?.toString().orEmpty()
+                            val l = u.lowercase()
+                            if (capturedUrl == null &&
+                                (l.contains(".mp4") || l.contains(".m3u8")) &&
+                                ("scontent" in l || "fbcdn" in l || "cdninstagram" in l || l.contains(".m3u8")) &&
+                                "bytestart" !in l
+                            ) {
+                                capturedUrl = u
+                                latch.countDown()
+                            }
+                            return super.shouldInterceptRequest(view, request)
+                        }
+                    }
+                    loadUrl(pageUrl)
+                }
+            }.onFailure { latch.countDown() }
+        }
+
+        latch.await(9, TimeUnit.SECONDS)
+
+        mainHandler.post {
+            runCatching {
+                webView?.stopLoading()
+                webView?.destroy()
+            }
+        }
+        return capturedUrl
+    }
+
+    fun buildCookieFileFromWebView(targetUrl: String, workDir: File): File? {
+        val manualFile = File(workDir.parentFile, "manual_cookies.txt")
+        if (manualFile.exists() && manualFile.length() > 20L) {
+            return File(workDir, "fgm_cookies.txt").apply {
+                writeText(manualFile.readText())
+            }
+        }
+
+        return runCatching {
+            val cm = CookieManager.getInstance()
+            cm.flush()
+
+            val hosts = LinkedHashSet<String>().apply {
+                add("https://www.instagram.com/")
+                add("https://instagram.com/")
+                add("https://www.facebook.com/")
+                add("https://m.facebook.com/")
+                add("https://facebook.com/")
+                runCatching {
+                    val uri = URI(targetUrl)
+                    val host = uri.host
+                    if (!host.isNullOrBlank()) {
+                        add("${uri.scheme ?: "https"}://$host/")
+                    }
+                }
+            }
+
+            val entries = mutableListOf<String>()
+            val seen = LinkedHashSet<String>()
+
+            for (probe in hosts) {
+                val rawHeader = cm.getCookie(probe).orEmpty()
+                if (rawHeader.isBlank()) continue
+                val domain = runCatching { URI(probe).host.orEmpty() }
+                    .getOrDefault("")
+                    .removePrefix("www.")
+                    .removePrefix("m.")
+                if (domain.isBlank()) continue
+                val dotDomain = if (domain.startsWith(".")) domain else ".$domain"
+
+                rawHeader.split(";").forEach { part ->
+                    val trimmed = part.trim()
+                    val eqIdx = trimmed.indexOf('=')
+                    if (eqIdx > 0) {
+                        val name = trimmed.substring(0, eqIdx).trim()
+                        val value = trimmed.substring(eqIdx + 1).trim()
+                        if (name.isNotEmpty() && seen.add("$dotDomain|$name")) {
+                            entries.add("$dotDomain\tTRUE\t/\tTRUE\t1893456000\t$name\t$value")
+                        }
+                    }
+                }
+            }
+
+            if (entries.isEmpty()) return@runCatching null
+            File(workDir, "fgm_cookies.txt").apply {
+                writeText("# Netscape HTTP Cookie File\n" + entries.joinToString("\n"))
+            }
+        }.getOrNull()
+    }
+
+    fun getCookieHeaderForUrl(targetUrl: String): String {
+        return runCatching {
+            val cm = CookieManager.getInstance()
+            cm.flush()
+            val parts = LinkedHashSet<String>()
+            listOf(targetUrl, "https://www.instagram.com/", "https://www.facebook.com/", "https://m.facebook.com/")
+                .forEach { probe ->
+                    cm.getCookie(probe)?.split(";")?.forEach { c ->
+                        val t = c.trim()
+                        if (t.isNotEmpty()) parts.add(t)
+                    }
+                }
+            parts.joinToString("; ")
+        }.getOrDefault("")
+    }
+
+    fun extractImageUrlsFromPage(pageUrl: String, cookieHeader: String): List<String> {
+        val conn = (URL(pageUrl).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            instanceFollowRedirects = true
+            connectTimeout = 15000
+            readTimeout = 15000
+            setRequestProperty("User-Agent", MOBILE_USER_AGENT)
+            setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            setRequestProperty("Accept-Language", "it-IT,it;q=0.9,en-US;q=0.8,en;q=0.7")
+            if (cookieHeader.isNotBlank()) setRequestProperty("Cookie", cookieHeader)
+        }
+        val finalUrl = conn.url?.toString() ?: pageUrl
+        val rawText = conn.inputStream.bufferedReader().use { it.readText() }
+        conn.disconnect()
+
+        val unescaped = rawText.replace("\\/", "/").replace("\\u0026", "&").replace("&amp;", "&")
+        val baseUri = URI(finalUrl)
+        val candidates = LinkedHashSet<String>()
+
+        fun addCandidate(raw: String) {
+            val cleaned = raw.trim().trim('"', '\'', '\\', ')', ']', '}')
+            if (cleaned.isEmpty() || cleaned.startsWith("data:image")) return
+            runCatching {
+                val resolved = baseUri.resolve(cleaned).toString()
+                if (!resolved.startsWith("http")) return
+                val l = resolved.lowercase()
+                if ("rsrc.php" in l || "emoji" in l || "sprite" in l || "1x1" in l ||
+                    "s150x150" in l || "s320x320" in l || "p50x50" in l || "favicon" in l || ".svg" in l
+                ) return
+                candidates.add(resolved)
+            }
+        }
+
+        Regex("""(?:src|data-src|data-lazy-src|content)\s*=\s*["']([^"']+\.(?:jpg|jpeg|png|webp)(?:\?[^"']*)?)["']""", RegexOption.IGNORE_CASE)
+            .findAll(unescaped).forEach { addCandidate(it.groupValues[1]) }
+
+        Regex(""""(?:display_url|image_url|uri|url)"\s*:\s*"(https?://[^"]+\.(?:jpg|jpeg|png|webp)[^"]*)"""", RegexOption.IGNORE_CASE)
+            .findAll(unescaped).forEach { addCandidate(it.groupValues[1]) }
+
+        Regex("""srcset\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+            .findAll(unescaped).forEach { match ->
+                val best = match.groupValues[1].split(",").lastOrNull()?.trim()?.substringBefore(" ")
+                if (!best.isNullOrBlank()) addCandidate(best)
+            }
+
+        val metaCdn = candidates.filter { url ->
+            val l = url.lowercase()
+            "scontent" in l || "fbcdn.net" in l || "cdninstagram.com" in l
+        }
+        return (if (metaCdn.isNotEmpty()) metaCdn else candidates.toList()).take(40)
+    }
+
+    fun downloadSingleImage(imageUrl: String, workDir: File, index: Int, refererUrl: String, cookieHeader: String): File? {
+        return runCatching {
+            val conn = (URL(imageUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                instanceFollowRedirects = true
+                connectTimeout = 15000
+                readTimeout = 15000
+                setRequestProperty("User-Agent", MOBILE_USER_AGENT)
+                setRequestProperty("Referer", refererUrl)
+                if (cookieHeader.isNotBlank()) setRequestProperty("Cookie", cookieHeader)
+            }
+            if (conn.responseCode !in 200..299) {
+                conn.disconnect()
+                return@runCatching null
+            }
+            val contentType = conn.contentType?.lowercase().orEmpty()
+            if (contentType.isNotEmpty() && !contentType.startsWith("image/")) {
+                conn.disconnect()
+                return@runCatching null
+            }
+            val bytes = conn.inputStream.use { it.readBytes() }
+            conn.disconnect()
+            if (bytes.size < 15 * 1024) return@runCatching null
+
+            val ext = when {
+                "png" in contentType || imageUrl.contains(".png", true) -> "png"
+                "webp" in contentType || imageUrl.contains(".webp", true) -> "webp"
+                else -> "jpg"
+            }
+            val padded = index.toString().padStart(2, '0')
+            File(workDir, "fgm_${System.currentTimeMillis()}_$padded.$ext").apply { writeBytes(bytes) }
+        }.getOrNull()
+    }
+
+    fun parseAvailableLanguages(output: String): List<String> {
+        val langs = LinkedHashSet<String>()
+        val lineRegex = Regex("""^([a-zA-Z]{2,3}(?:-[a-zA-Z0-9]+)?)\s+""")
+        output.lines().forEach { line ->
+            val match = lineRegex.find(line.trim())
+            if (match != null) {
+                val code = match.groupValues[1]
+                if (code.lowercase() !in setOf("language", "info", "debug", "warning", "error")) {
+                    langs.add(code)
+                }
+            }
+        }
+        return langs.toList()
+    }
+
+    fun exportToPublicDownloads(context: Context, workDir: File): List<String> {
+        val saved = mutableListOf<String>()
+        val files = workDir.listFiles()?.filter {
+            it.isFile && !it.name.equals("fgm_cookies.txt", true) && it.length() > 0L
+        }.orEmpty().sortedBy { it.name }
+
+        for (file in files) {
+            val mime = when (file.extension.lowercase()) {
+                "mp4" -> "video/mp4"
+                "mkv" -> "video/x-matroska"
+                "webm" -> "video/webm"
+                "mp3" -> "audio/mpeg"
+                "m4a" -> "audio/mp4"
+                "srt" -> "application/x-subrip"
+                "jpg", "jpeg" -> "image/jpeg"
+                "png" -> "image/png"
+                "webp" -> "image/webp"
+                else -> "application/octet-stream"
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, file.name)
+                    put(MediaStore.Downloads.MIME_TYPE, mime)
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/FGMDownloader")
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                if (uri != null) {
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        file.inputStream().use { input -> input.copyTo(out) }
+                    }
+                    values.clear()
+                    values.put(MediaStore.Downloads.IS_PENDING, 0)
+                    context.contentResolver.update(uri, values, null, null)
+                    saved.add(file.name)
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "FGMDownloader").apply { mkdirs() }
+                val dest = File(dir, file.name)
+                file.copyTo(dest, overwrite = true)
+                MediaScannerConnection.scanFile(context, arrayOf(dest.absolutePath), arrayOf(mime), null)
+                saved.add(file.name)
+            }
+        }
+        return saved
+    }
+
+    fun createNotificationChannel(context: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(CHANNEL_ID, "FGMDownloader", NotificationManager.IMPORTANCE_LOW)
+            (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(channel)
         }
     }
 
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            shape = MaterialTheme.shapes.large,
-            tonalElevation = 6.dp,
-            modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(0.90f)
-        ) {
-            Column(modifier = Modifier.padding(12.dp)) {
-                Text(
-                    text = "Accesso Account / Sniffer",
-                    style = MaterialTheme.typography.titleMedium
-                )
-                Text(
-                    text = infoBanner,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+    fun buildNotification(context: Context, text: String, progress: Int, indeterminate: Boolean): Notification {
+        return NotificationCompat.Builder(context, CHANNEL_ID)
+            .setContentTitle("FGMDownloader")
+            .setContentText(text)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setOnlyAlertOnce(true)
+            .setOngoing(true)
+            .setProgress(100, progress, indeterminate)
+            .build()
+    }
 
-                Spacer(modifier = Modifier.height(6.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            showAdvancedBox = false
-                            webViewRef?.apply {
-                                stopLoading()
-                                settings.userAgentString = FIREFOX_DESKTOP_UA
-                                loadUrl("https://www.instagram.com/accounts/login/")
-                            }
-                        },
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
-                    ) {
-                        Text("Login IG", style = MaterialTheme.typography.labelSmall)
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            showAdvancedBox = false
-                            webViewRef?.apply {
-                                stopLoading()
-                                settings.userAgentString = DESKTOP_CHROME_UA
-                                loadUrl("https://www.facebook.com/login/")
-                            }
-                        },
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
-                    ) {
-                        Text("Login FB", style = MaterialTheme.typography.labelSmall)
-                    }
-                    OutlinedButton(
-                        onClick = { showAdvancedBox = !showAdvancedBox },
-                        modifier = Modifier.weight(0.9f),
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
-                    ) {
-                        Text("Avanzate", style = MaterialTheme.typography.labelSmall)
-                    }
-                }
-
-                if (showAdvancedBox) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Card(
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(8.dp)) {
-                            Text(
-                                text = "Opzione alternativa: importa un file cookies.txt oppure incolla un sessionid:",
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            OutlinedTextField(
-                                value = igTokenInput,
-                                onValueChange = { igTokenInput = it },
-                                singleLine = true,
-                                placeholder = { Text("Incolla sessionid o cookies.txt") },
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Button(
-                                    onClick = {
-                                        val raw = igTokenInput.trim()
-                                        if (raw.isNotEmpty()) {
-                                            val content = if (raw.contains(".instagram.com") || raw.contains("# Netscape")) {
-                                                raw
-                                            } else {
-                                                val cleanVal = raw.removePrefix("sessionid=").trim().trim('"', ';')
-                                                "# Netscape HTTP Cookie File\n.instagram.com\tTRUE\t/\tTRUE\t1893456000\tsessionid\t$cleanVal\n"
-                                            }
-                                            File(context.filesDir, "manual_cookies.txt").writeText(content)
-                                            infoBanner = "Sessione salvata! Premi Salva e Chiudi."
-                                            showAdvancedBox = false
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Text("Salva Token", style = MaterialTheme.typography.labelSmall)
-                                }
-                                OutlinedButton(
-                                    onClick = { cookieFilePicker.launch("text/*") },
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Text("File Cookies.txt", style = MaterialTheme.typography.labelSmall)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(6.dp))
-
-                if (detectedStreams.isNotEmpty()) {
-                    Text(
-                        text = "Flussi intercettati (${detectedStreams.size}) — tocca per scaricare:",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 110.dp)
-                    ) {
-                        items(detectedStreams) { streamUrl ->
-                            Card(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 3.dp)
-                                    .clickable { onStreamSelected(streamUrl) }
-                            ) {
-                                Text(
-                                    text = streamUrl,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.padding(8.dp)
-                                )
-                            }
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(6.dp))
-                }
-
-                AndroidView(
-                    factory = { ctx ->
-                        WebView(ctx).apply {
-                            settings.javaScriptEnabled = true
-                            settings.domStorageEnabled = true
-                            settings.databaseEnabled = true
-                            settings.useWideViewPort = false
-                            settings.loadWithOverviewMode = false
-                            settings.setSupportZoom(true)
-                            settings.builtInZoomControls = true
-                            settings.displayZoomControls = false
-                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                            settings.mediaPlaybackRequiresUserGesture = false
-                            settings.userAgentString = if (pageUrl.contains("instagram.com", true)) {
-                                FIREFOX_DESKTOP_UA
-                            } else {
-                                DESKTOP_CHROME_UA
-                            }
-
-                            CookieManager.getInstance().setAcceptCookie(true)
-                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-
-                            webChromeClient = WebChromeClient()
-                            webViewClient = object : WebViewClient() {
-                                override fun shouldOverrideUrlLoading(
-                                    view: WebView?,
-                                    request: WebResourceRequest?
-                                ): Boolean {
-                                    val target = request?.url?.toString().orEmpty()
-                                    if (!target.startsWith("http://") && !target.startsWith("https://")) {
-                                        return true
-                                    }
-                                    return false
-                                }
-
-                                override fun onPageFinished(view: WebView?, url: String?) {
-                                    super.onPageFinished(view, url)
-                                    val antiModalJs = """
-                                        (function() {
-                                            function purgeOverlay() {
-                                                var nodes = document.querySelectorAll('div[role="dialog"], div[role="presentation"], div[style*="fixed"]');
-                                                nodes.forEach(function(el) {
-                                                    var t = (el.innerText || '').toLowerCase();
-                                                    if (t.includes('apri instagram') || t.includes('open instagram') || t.includes('esperienza completa') || t.includes('tablet')) {
-                                                        el.remove();
-                                                    }
-                                                });
-                                                if (document.body) {
-                                                    document.body.style.overflow = 'auto';
-                                                    document.body.style.pointerEvents = 'auto';
-                                                }
-                                            }
-                                            purgeOverlay();
-                                            if (!window.__fgmObserver && document.documentElement) {
-                                                window.__fgmObserver = new MutationObserver(purgeOverlay);
-                                                window.__fgmObserver.observe(document.documentElement, { childList: true, subtree: true });
-                                            }
-                                        })();
-                                    """.trimIndent()
-                                    view?.evaluateJavascript(antiModalJs, null)
-                                }
-
-                                override fun shouldInterceptRequest(
-                                    view: WebView?,
-                                    request: WebResourceRequest?
-                                ): WebResourceResponse? {
-                                    val url = request?.url?.toString() ?: return null
-                                    val lower = url.lowercase()
-                                    if ((lower.contains(".m3u8") || lower.contains(".mp4")) &&
-                                        !lower.contains("googleads") &&
-                                        !lower.contains("doubleclick")
-                                    ) {
-                                        post {
-                                            if (!detectedStreams.contains(url)) {
-                                                detectedStreams.add(0, url)
-                                            }
-                                        }
-                                    }
-                                    return super.shouldInterceptRequest(view, request)
-                                }
-                            }
-                            webViewRef = this
-                            if (pageUrl.contains("instagram.com", ignoreCase = true)) {
-                                loadUrl("https://www.instagram.com/accounts/login/")
-                            } else {
-                                loadUrl(pageUrl)
-                            }
-                        }
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                )
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
-                ) {
-                    Button(onClick = {
-                        CookieManager.getInstance().flush()
-                        onDismiss()
-                    }) {
-                        Text("Salva e Chiudi")
-                    }
-                }
-            }
-        }
+    fun updateNotification(context: Context, text: String, progress: Int, indeterminate: Boolean) {
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.notify(NOTIF_ID, buildNotification(context, text, progress, indeterminate))
     }
 }
