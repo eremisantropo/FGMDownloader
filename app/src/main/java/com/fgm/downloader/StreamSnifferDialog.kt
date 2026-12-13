@@ -47,7 +47,6 @@ fun StreamSnifferDialog(
     var showAdvancedBox by remember { mutableStateOf(false) }
     var igTokenInput by remember { mutableStateOf("") }
 
-    val isXUrl = pageUrl.contains("x.com", ignoreCase = true) || pageUrl.contains("twitter.com", ignoreCase = true)
     val isIgUrl = pageUrl.contains("instagram.com", ignoreCase = true)
 
     fun openExternalBrowser(url: String) {
@@ -87,11 +86,11 @@ fun StreamSnifferDialog(
             tonalElevation = 6.dp,
             modifier = Modifier
                 .fillMaxWidth(0.96f)
-                .fillMaxHeight(0.92f)
+                .fillMaxHeight(0.90f)
         ) {
             Column(modifier = Modifier.padding(10.dp)) {
                 Text(
-                    text = "Accesso Account / Sniffer v8",
+                    text = "Accesso Account / Sniffer v9",
                     style = MaterialTheme.typography.titleMedium
                 )
                 Text(
@@ -127,8 +126,8 @@ fun StreamSnifferDialog(
                             showAdvancedBox = false
                             webViewRef?.apply {
                                 stopLoading()
-                                settings.useWideViewPort = false
-                                settings.loadWithOverviewMode = false
+                                settings.useWideViewPort = true
+                                settings.loadWithOverviewMode = true
                                 settings.userAgentString = ANDROID_MOBILE_UA
                                 loadUrl("https://x.com/i/flow/login")
                             }
@@ -268,100 +267,87 @@ fun StreamSnifferDialog(
                     Spacer(modifier = Modifier.height(6.dp))
                 }
 
-                AndroidView(
-                    factory = { ctx ->
-                        WebView(ctx).apply {
-                            setBackgroundColor(android.graphics.Color.WHITE)
-                            isFocusable = true
-                            isFocusableInTouchMode = true
-                            setOnTouchListener { v, _ ->
-                                v.requestFocusFromTouch()
-                                false
-                            }
-                            settings.javaScriptEnabled = true
-                            settings.domStorageEnabled = true
-                            settings.databaseEnabled = true
-                            settings.useWideViewPort = !isXUrl
-                            settings.loadWithOverviewMode = !isXUrl
-                            settings.setSupportZoom(true)
-                            settings.builtInZoomControls = true
-                            settings.displayZoomControls = false
-                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                            settings.mediaPlaybackRequiresUserGesture = false
-                            settings.userAgentString = if (isIgUrl) {
-                                IPHONE_SAFARI_UA
-                            } else {
-                                ANDROID_MOBILE_UA
-                            }
-
-                            CookieManager.getInstance().setAcceptCookie(true)
-                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-
-                            webChromeClient = WebChromeClient()
-                            webViewClient = object : WebViewClient() {
-                                override fun shouldOverrideUrlLoading(
-                                    view: WebView?,
-                                    request: WebResourceRequest?
-                                ): Boolean {
-                                    val target = request?.url?.toString().orEmpty()
-                                    val lowerTarget = target.lowercase()
-                                    if (!lowerTarget.startsWith("http://") && !lowerTarget.startsWith("https://")) {
-                                        return true
-                                    }
-                                    if (lowerTarget.contains("instagram.com")) {
-                                        view?.settings?.userAgentString = IPHONE_SAFARI_UA
-                                    } else if (lowerTarget.contains("x.com") || lowerTarget.contains("twitter.com")) {
-                                        view?.settings?.useWideViewPort = false
-                                        view?.settings?.loadWithOverviewMode = false
-                                        view?.settings?.userAgentString = ANDROID_MOBILE_UA
-                                    }
-                                    return false
-                                }
-
-                                override fun onPageFinished(view: WebView?, url: String?) {
-                                    super.onPageFinished(view, url)
-                                    val fitInputsJs = """
-                                        (function() {
-                                            if (!document.getElementById('fgm-x-inputs')) {
-                                                var st = document.createElement('style');
-                                                st.id = 'fgm-x-inputs';
-                                                st.innerHTML = 'input, textarea { min-height: 44px !important; max-width: 100% !important; box-sizing: border-box !important; font-size: 16px !important; }';
-                                                document.head.appendChild(st);
-                                            }
-                                        })();
-                                    """.trimIndent()
-                                    view?.evaluateJavascript(fitInputsJs, null)
-                                }
-
-                                override fun shouldInterceptRequest(
-                                    view: WebView?,
-                                    request: WebResourceRequest?
-                                ): WebResourceResponse? {
-                                    val url = request?.url?.toString() ?: return null
-                                    val lower = url.lowercase()
-                                    if ((lower.contains(".m3u8") || lower.contains(".mp4")) &&
-                                        !lower.contains("googleads") &&
-                                        !lower.contains("doubleclick")
-                                    ) {
-                                        post {
-                                            if (!detectedStreams.contains(url)) {
-                                                detectedStreams.add(0, url)
-                                            }
-                                        }
-                                    }
-                                    return super.shouldInterceptRequest(view, request)
-                                }
-                            }
-                            webViewRef = this
-                            if (pageUrl.isNotBlank()) {
-                                loadUrl(pageUrl)
-                            }
-                        }
-                    },
+                Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                )
+                ) {
+                    AndroidView(
+                        factory = { ctx ->
+                            WebView(ctx).apply {
+                                setBackgroundColor(android.graphics.Color.parseColor("#121212"))
+                                isFocusable = true
+                                isFocusableInTouchMode = true
+                                setOnTouchListener { v, _ ->
+                                    v.requestFocusFromTouch()
+                                    false
+                                }
+                                settings.javaScriptEnabled = true
+                                settings.domStorageEnabled = true
+                                settings.databaseEnabled = true
+                                settings.useWideViewPort = true
+                                settings.loadWithOverviewMode = true
+                                settings.setSupportZoom(true)
+                                settings.builtInZoomControls = true
+                                settings.displayZoomControls = false
+                                settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                settings.mediaPlaybackRequiresUserGesture = false
+                                settings.userAgentString = if (isIgUrl) {
+                                    IPHONE_SAFARI_UA
+                                } else {
+                                    ANDROID_MOBILE_UA
+                                }
+
+                                CookieManager.getInstance().setAcceptCookie(true)
+                                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+
+                                webChromeClient = WebChromeClient()
+                                webViewClient = object : WebViewClient() {
+                                    override fun shouldOverrideUrlLoading(
+                                        view: WebView?,
+                                        request: WebResourceRequest?
+                                    ): Boolean {
+                                        val target = request?.url?.toString().orEmpty()
+                                        val lowerTarget = target.lowercase()
+                                        if (!lowerTarget.startsWith("http://") && !lowerTarget.startsWith("https://")) {
+                                            return true
+                                        }
+                                        if (lowerTarget.contains("instagram.com")) {
+                                            view?.settings?.userAgentString = IPHONE_SAFARI_UA
+                                        } else if (lowerTarget.contains("x.com") || lowerTarget.contains("twitter.com")) {
+                                            view?.settings?.userAgentString = ANDROID_MOBILE_UA
+                                        }
+                                        return false
+                                    }
+
+                                    override fun shouldInterceptRequest(
+                                        view: WebView?,
+                                        request: WebResourceRequest?
+                                    ): WebResourceResponse? {
+                                        val url = request?.url?.toString() ?: return null
+                                        val lower = url.lowercase()
+                                        if ((lower.contains(".m3u8") || lower.contains(".mp4")) &&
+                                            !lower.contains("googleads") &&
+                                            !lower.contains("doubleclick")
+                                        ) {
+                                            post {
+                                                if (!detectedStreams.contains(url)) {
+                                                    detectedStreams.add(0, url)
+                                                }
+                                            }
+                                        }
+                                        return super.shouldInterceptRequest(view, request)
+                                    }
+                                }
+                                webViewRef = this
+                                if (pageUrl.isNotBlank()) {
+                                    loadUrl(pageUrl)
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
 
                 Spacer(modifier = Modifier.height(6.dp))
 
