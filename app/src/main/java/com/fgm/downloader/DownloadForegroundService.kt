@@ -297,7 +297,7 @@ class DownloadForegroundService : Service() {
                         indeterminate = false
                     )
 
-                    val downloaded = downloadSingleImage(imgUrl, workDir, index + 1)
+                    val downloaded = downloadSingleImage(imgUrl, workDir, index + 1, rawUrl)
                     if (downloaded != null) {
                         savedCount++
                     }
@@ -319,7 +319,7 @@ class DownloadForegroundService : Service() {
                 )
                 if (savedCount == 0) {
                     appendLog(
-                        "[AVVISO] Nessuna immagine scaricabile trovata (il sito potrebbe richiedere login o caricare immagini via script)."
+                        "[AVVISO] Nessuna immagine scaricabile trovata (su pagine dinamiche/Instagram il server può bloccare l'accesso senza sessione o caricare i media via JS)."
                     )
                 }
             } catch (e: Exception) {
@@ -339,56 +339,116 @@ class DownloadForegroundService : Service() {
     private fun extractImageUrlsFromPage(pageUrl: String): List<String> {
         val conn = (URL(pageUrl).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
+            instanceFollowRedirects = true
             connectTimeout = 15000
             readTimeout = 15000
             setRequestProperty(
                 "User-Agent",
-                "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/124.0 Mobile Safari/537.36"
+                "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1"
             )
+            setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            setRequestProperty("Accept-Language", "it-IT,it;q=0.9,en-US;q=0.8,en;q=0.7")
         }
-        val html = conn.inputStream.bufferedReader().use { it.readText() }
+
+        val finalUrl = conn.url?.toString() ?: pageUrl
+        val rawText = conn.inputStream.bufferedReader().use { it.readText() }
         conn.disconnect()
 
-        val baseUri = URI(pageUrl)
+        val unescaped = rawText
+            .replace("\\/", "/")
+            .replace("\\u0026", "&")
+            .replace("&amp;", "&")
+
+        val baseUri = URI(finalUrl)
         val candidates = LinkedHashSet<String>()
 
-        val pattern = "(?:src|data-src|href)\\s*=\\s*[\"']([^\"']+\\.(?:jpg|jpeg|png|webp)(?:\\?[^\"']*)?)[\"']"
-        val srcRegex = Regex(pattern, RegexOption.IGNORE_CASE)
-        srcRegex.findAll(html).forEach { match ->
-            val raw = match.groupValues[1].replace("&amp;", "&")
+        fun addCandidate(rawCandidate: String) {
+            val cleaned = rawCandidate
+                .trim()
+                .trim('"', '\'', '\\', ')', ']', '}')
+            if (cleaned.isEmpty() || cleaned.startsWith("data:image")) return
+
             runCatching {
-                val resolved = baseUri.resolve(raw).toString()
-                if (resolved.startsWith("http://") || resolved.startsWith("https://")) {
-                    candidates.add(resolved)
+                val resolved = baseUri.resolve(cleaned).toString()
+                if (!resolved.startsWith("http://") && !resolved.startsWith("https://")) return
+                val lower = resolved.lowercase()
+                if ("rsrc.php" in lower || "emoji" in lower || "sprite" in lower || "1x1" in lower) {
+                    return
                 }
+                candidates.add(resolved)
             }
         }
-        return candidates.toList()
+
+        val attrRegex = Regex(
+            """(?:src|data-src|data-lazy-src|href|content)\s*=\s*["']([^"']+\.(?:jpg|jpeg|png|webp)(?:\?[^"']*)?)["']""",
+            RegexOption.IGNORE_CASE
+        )
+        attrRegex.findAll(unescaped).forEach { match ->
+            addCandidate(match.groupValues[1])
+        }
+
+        val jsonUrlRegex = Regex(
+            """https?://[^\s"'<>\\]+?\.(?:jpg|jpeg|png|webp)(?:\?[^\s"'<>\\]*)?""",
+            RegexOption.IGNORE_CASE
+        )
+        jsonUrlRegex.findAll(unescaped).forEach { match ->
+            addCandidate(match.value)
+        }
+
+        val fieldUrlRegex = Regex(
+            """["'](?:display_url|src|url)["']\s*:\s*["'](https?://[^"']+)["']""",
+            RegexOption.IGNORE_CASE
+        )
+        fieldUrlRegex.findAll(unescaped).forEach { match ->
+            val candidate = match.groupValues[1]
+            val lower = candidate.lowercase()
+            if (".jpg" in lower || ".jpeg" in lower || ".png" in lower || ".webp" in lower || "fbcdn" in lower || "cdninstagram" in lower) {
+                addCandidate(candidate)
+            }
+        }
+
+        return candidates.take(40)
     }
 
-    private fun downloadSingleImage(imgUrl: String, outDir: File, idx: Int): File? {
+    private fun downloadSingleImage(
+        imgUrl: String,
+        outDir: File,
+        idx: Int,
+        refererUrl: String
+    ): File? {
         return runCatching {
             val conn = (URL(imgUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
+                instanceFollowRedirects = true
                 connectTimeout = 15000
                 readTimeout = 15000
                 setRequestProperty(
                     "User-Agent",
-                    "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/124.0 Mobile Safari/537.36"
+                    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1"
                 )
+                setRequestProperty("Referer", refererUrl)
+                setRequestProperty("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
             }
+
             val contentType = conn.contentType.orEmpty().lowercase()
+            if ("text/html" in contentType) {
+                conn.disconnect()
+                return@runCatching null
+            }
+
             val ext = when {
                 "png" in contentType || imgUrl.lowercase().contains(".png") -> "png"
                 "webp" in contentType || imgUrl.lowercase().contains(".webp") -> "webp"
                 else -> "jpg"
             }
+
             val target = File(outDir, "fgm_img_" + System.currentTimeMillis() + "_" + idx + "." + ext)
             conn.inputStream.use { input ->
                 target.outputStream().use { out -> input.copyTo(out) }
             }
             conn.disconnect()
-            if (target.length() < 1024L) {
+
+            if (target.length() < 2048L) {
                 target.delete()
                 null
             } else {
