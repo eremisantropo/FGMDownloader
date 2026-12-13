@@ -118,20 +118,6 @@ class DownloadForegroundService : Service() {
         serviceScope.cancel()
     }
 
-    private fun logFriendlyHintIfAuthError(rawError: String?) {
-        val msg = rawError.orEmpty().lowercase()
-        if ("login" in msg || "cookies" in msg || "rate-limit" in msg ||
-            "401" in msg || "403" in msg || "private" in msg || "empty media response" in msg
-        ) {
-            appendLog("--------------------------------------------------")
-            appendLog("[COSA FARE] Questo contenuto richiede l'accesso al tuo account.")
-            appendLog("1. Tocca 'Cattura .m3u8/.mp4' qui sopra.")
-            appendLog("2. Tocca 'Login Instagram' o 'Login Facebook' ed entra.")
-            appendLog("3. Tocca 'Salva e Chiudi' e riprova il download (vale per sempre).")
-            appendLog("--------------------------------------------------")
-        }
-    }
-
     private fun runScanSubs(rawUrl: String) {
         currentJob?.cancel()
         currentJob = serviceScope.launch {
@@ -143,7 +129,7 @@ class DownloadForegroundService : Service() {
             val workDir = File(cacheDir, "fgm_subs_" + System.currentTimeMillis()).apply { mkdirs() }
             try {
                 val cookieFile = DownloadServiceHelpers.buildCookieFileFromWebView(targetUrl, workDir)
-                if (cookieFile != null) appendLog("[SESSIONE] Cookie caricati da WebView.")
+                if (cookieFile != null) appendLog("[SESSIONE] Cookie caricati.")
 
                 val request = YoutubeDLRequest(targetUrl).apply {
                     addOption("--list-subs")
@@ -168,144 +154,4 @@ class DownloadForegroundService : Service() {
                     statusText = if (foundLangs.isEmpty()) "Nessun sottotitolo rilevato" else "Trovate ${foundLangs.size} lingue",
                     detectedSubs = finalOptions
                 )
-                appendLog("[OK] Lingue disponibili: ${foundLangs.joinToString(", ").ifEmpty { "nessuna" }}")
-            } catch (e: Exception) {
-                appendLog("[ERRORE] ${e.message}")
-                logFriendlyHintIfAuthError(e.message)
-                _uiState.value = _uiState.value.copy(isRunning = false, statusText = "Errore scansione")
-            } finally {
-                workDir.deleteRecursively()
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
-            }
-        }
-    }
-
-    private fun runDownload(rawUrl: String, subLang: String, embedSubs: Boolean) {
-        currentJob?.cancel()
-        currentJob = serviceScope.launch {
-            _uiState.value = _uiState.value.copy(isRunning = true, progress = 0f, statusText = "Avvio download...")
-            appendLog("=== AVVIO DOWNLOAD v14 ===")
-            val targetUrl = DownloadServiceHelpers.normalizeAndResolveUrl(rawUrl)
-            appendLog("URL: $targetUrl | Sub: $subLang | Incorpora: $embedSubs")
-
-            val workDir = File(cacheDir, "fgm_work_" + System.currentTimeMillis()).apply { mkdirs() }
-            try {
-                val cookieFile = DownloadServiceHelpers.buildCookieFileFromWebView(targetUrl, workDir)
-                if (cookieFile != null) {
-                    appendLog("[SESSIONE] Cookie caricati da WebView.")
-                } else {
-                    appendLog("[SESSIONE] Nessun cookie salvato.")
-                }
-
-                val request = YoutubeDLRequest(targetUrl).apply {
-                    addOption("-o", workDir.absolutePath + "/%(title).80s.%(ext)s")
-                    addOption("-f", "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/best")
-                    addOption("--merge-output-format", "mp4")
-                    addOption("--no-playlist")
-                    addOption("--no-check-certificates")
-                    addOption("--newline")
-                    addOption("--user-agent", DownloadServiceHelpers.MOBILE_USER_AGENT)
-                    if (cookieFile != null && cookieFile.exists()) {
-                        addOption("--cookies", cookieFile.absolutePath)
-                    }
-                    if (subLang != "NESSUNO") {
-                        addOption("--write-subs")
-                        addOption("--write-auto-subs")
-                        addOption("--sub-langs", "$subLang.*,$subLang")
-                        addOption("--sub-format", "srt")
-                        addOption("--convert-subs", "srt")
-                        if (embedSubs) addOption("--embed-subs")
-                    }
-                }
-
-                YoutubeDL.getInstance().execute(request, PROCESS_ID) { progress, etaInSeconds, line ->
-                    if (progress >= 0f) {
-                        val pct = progress.toInt().coerceIn(0, 100)
-                        val status = "Scaricamento: $pct% (ETA: ${etaInSeconds}s)"
-                        _uiState.value = _uiState.value.copy(progress = pct / 100f, statusText = status)
-                        DownloadServiceHelpers.updateNotification(this@DownloadForegroundService, status, pct, false)
-                    }
-                    if (line.isNotBlank()) appendLog(line)
-                }
-
-                val exported = DownloadServiceHelpers.exportToPublicDownloads(this@DownloadForegroundService, workDir)
-                if (exported.isNotEmpty()) {
-                    exported.forEach { appendLog("[SALVATO] Download/FGMDownloader/$it") }
-                    _uiState.value = _uiState.value.copy(isRunning = false, progress = 1f, statusText = "Completato (${exported.size} file)")
-                } else {
-                    appendLog("[AVVISO] Nessun file finale trovato.")
-                    _uiState.value = _uiState.value.copy(isRunning = false, statusText = "Nessun file salvato")
-                }
-            } catch (e: Exception) {
-                appendLog("[ERRORE] ${e.message}")
-                logFriendlyHintIfAuthError(e.message)
-                _uiState.value = _uiState.value.copy(isRunning = false, statusText = "Errore download")
-            } finally {
-                workDir.deleteRecursively()
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
-            }
-        }
-    }
-
-    private fun runDownloadImages(rawUrl: String) {
-        currentJob?.cancel()
-        currentJob = serviceScope.launch {
-            _uiState.value = _uiState.value.copy(isRunning = true, progress = 0f, statusText = "Ricerca immagini...")
-            appendLog("=== ESTRAZIONE IMMAGINI / CAROSELLO ===")
-            val targetUrl = DownloadServiceHelpers.normalizeAndResolveUrl(rawUrl)
-            appendLog("URL: $targetUrl")
-
-            val workDir = File(cacheDir, "fgm_img_" + System.currentTimeMillis()).apply { mkdirs() }
-            try {
-                val cookieHeader = DownloadServiceHelpers.getCookieHeaderForUrl(targetUrl)
-                val imageUrls = DownloadServiceHelpers.extractImageUrlsFromPage(targetUrl, cookieHeader)
-                appendLog("[IMMAGINI] Trovati ${imageUrls.size} URL candidati.")
-
-                var savedCount = 0
-                imageUrls.forEachIndexed { index, imgUrl ->
-                    val pct = (((index + 1).toFloat() / imageUrls.size.coerceAtLeast(1)) * 100f).toInt()
-                    _uiState.value = _uiState.value.copy(
-                        progress = pct / 100f,
-                        statusText = "Immagine ${index + 1}/${imageUrls.size}"
-                    )
-                    DownloadServiceHelpers.updateNotification(
-                        this@DownloadForegroundService,
-                        "Immagine ${index + 1}/${imageUrls.size}",
-                        pct,
-                        false
-                    )
-                    if (DownloadServiceHelpers.downloadSingleImage(imgUrl, workDir, savedCount + 1, targetUrl, cookieHeader) != null) {
-                        savedCount++
-                    }
-                }
-
-                val exported = DownloadServiceHelpers.exportToPublicDownloads(this@DownloadForegroundService, workDir)
-                exported.forEach { appendLog("[SALVATO] Download/FGMDownloader/$it") }
-
-                _uiState.value = _uiState.value.copy(
-                    isRunning = false,
-                    progress = if (exported.isNotEmpty()) 1f else 0f,
-                    statusText = if (exported.isNotEmpty()) "Salvati ${exported.size} file" else "Nessuna immagine salvata"
-                )
-                if (savedCount == 0) {
-                    appendLog("--------------------------------------------------")
-                    appendLog("[COSA FARE] Nessuna immagine scaricata (probabile contenuto protetto da login).")
-                    appendLog("1. Tocca 'Cattura .m3u8/.mp4' qui sopra.")
-                    appendLog("2. Tocca 'Login Instagram' o 'Login Facebook' ed entra.")
-                    appendLog("3. Tocca 'Salva e Chiudi' e riprova 'Immagini'.")
-                    appendLog("--------------------------------------------------")
-                }
-            } catch (e: Exception) {
-                appendLog("[ERRORE IMMAGINI] ${e.message}")
-                logFriendlyHintIfAuthError(e.message)
-                _uiState.value = _uiState.value.copy(isRunning = false, statusText = "Errore immagini")
-            } finally {
-                workDir.deleteRecursively()
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
-            }
-        }
-    }
-}
+                appendLog("[OK] Lingue disponibili: ${foundLangs.joinToString
