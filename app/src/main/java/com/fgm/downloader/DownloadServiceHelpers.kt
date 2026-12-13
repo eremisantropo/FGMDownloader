@@ -17,6 +17,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.core.app.NotificationCompat
+import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URI
@@ -94,12 +95,66 @@ object DownloadServiceHelpers {
                 val directFromEmbed = extractVideoUrlFromHtml(embedUrl)
                 if (!directFromEmbed.isNullOrBlank()) return directFromEmbed
             }
+
+            val cobaltUrl = resolveViaPublicCobaltApi(pageUrl)
+            if (!cobaltUrl.isNullOrBlank()) return cobaltUrl
         }
 
         val directFromHtml = extractVideoUrlFromHtml(pageUrl)
         if (!directFromHtml.isNullOrBlank()) return directFromHtml
 
         return sniffStreamHeadless(context, pageUrl)
+    }
+
+    private fun resolveViaPublicCobaltApi(targetUrl: String): String? {
+        val endpoints = listOf(
+            "https://api.cobalt.tools/",
+            "https://cobalt-api.kwiatekmiki.com/",
+            "https://cobalt.api.timelessnesses.me/"
+        )
+        val payload = JSONObject().apply {
+            put("url", targetUrl)
+            put("videoQuality", "1080")
+            put("filenameStyle", "basic")
+        }.toString()
+
+        for (endpoint in endpoints) {
+            val found = runCatching {
+                val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    connectTimeout = 9000
+                    readTimeout = 12000
+                    setRequestProperty("Accept", "application/json")
+                    setRequestProperty("Content-Type", "application/json")
+                    setRequestProperty("User-Agent", MOBILE_USER_AGENT)
+                }
+                conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+                if (conn.responseCode in 200..299) {
+                    val body = conn.inputStream.bufferedReader().use { it.readText() }
+                    conn.disconnect()
+                    val json = JSONObject(body)
+                    val direct = json.optString("url")
+                    if (direct.startsWith("http")) return@runCatching direct
+                    val picker = json.optJSONArray("picker")
+                    if (picker != null && picker.length() > 0) {
+                        for (i in 0 until picker.length()) {
+                            val item = picker.optJSONObject(i)
+                            val itemUrl = item?.optString("url").orEmpty()
+                            if (itemUrl.startsWith("http") && item?.optString("type") == "video") {
+                                return@runCatching itemUrl
+                            }
+                        }
+                    }
+                } else {
+                    conn.disconnect()
+                }
+                null
+            }.getOrNull()
+
+            if (!found.isNullOrBlank()) return found
+        }
+        return null
     }
 
     private fun extractVideoUrlFromHtml(targetUrl: String): String? {
@@ -234,7 +289,7 @@ object DownloadServiceHelpers {
                     if (eqIdx > 0) {
                         val name = trimmed.substring(0, eqIdx).trim()
                         val value = trimmed.substring(eqIdx + 1).trim()
-                        if (name.isNotEmpty() && seen.add("$dotDomain|$name")) {
+                        if (name.isNotEmpty() && seen.add("$dotDomain\vert{}$name")) {
                             entries.add("$dotDomain\tTRUE\t/\tTRUE\t1893456000\t$name\t$value")
                         }
                     }
@@ -345,94 +400,4 @@ object DownloadServiceHelpers {
                 "webp" in contentType || imageUrl.contains(".webp", true) -> "webp"
                 else -> "jpg"
             }
-            val padded = index.toString().padStart(2, '0')
-            File(workDir, "fgm_${System.currentTimeMillis()}_$padded.$ext").apply { writeBytes(bytes) }
-        }.getOrNull()
-    }
-
-    fun parseAvailableLanguages(output: String): List<String> {
-        val langs = LinkedHashSet<String>()
-        val lineRegex = Regex("""^([a-zA-Z]{2,3}(?:-[a-zA-Z0-9]+)?)\s+""")
-        output.lines().forEach { line ->
-            val match = lineRegex.find(line.trim())
-            if (match != null) {
-                val code = match.groupValues[1]
-                if (code.lowercase() !in setOf("language", "info", "debug", "warning", "error")) {
-                    langs.add(code)
-                }
-            }
-        }
-        return langs.toList()
-    }
-
-    fun exportToPublicDownloads(context: Context, workDir: File): List<String> {
-        val saved = mutableListOf<String>()
-        val files = workDir.listFiles()?.filter {
-            it.isFile && !it.name.equals("fgm_cookies.txt", true) && it.length() > 0L
-        }.orEmpty().sortedBy { it.name }
-
-        for (file in files) {
-            val mime = when (file.extension.lowercase()) {
-                "mp4" -> "video/mp4"
-                "mkv" -> "video/x-matroska"
-                "webm" -> "video/webm"
-                "mp3" -> "audio/mpeg"
-                "m4a" -> "audio/mp4"
-                "srt" -> "application/x-subrip"
-                "jpg", "jpeg" -> "image/jpeg"
-                "png" -> "image/png"
-                "webp" -> "image/webp"
-                else -> "application/octet-stream"
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val values = ContentValues().apply {
-                    put(MediaStore.Downloads.DISPLAY_NAME, file.name)
-                    put(MediaStore.Downloads.MIME_TYPE, mime)
-                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/FGMDownloader")
-                    put(MediaStore.Downloads.IS_PENDING, 1)
-                }
-                val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                if (uri != null) {
-                    context.contentResolver.openOutputStream(uri)?.use { out ->
-                        file.inputStream().use { input -> input.copyTo(out) }
-                    }
-                    values.clear()
-                    values.put(MediaStore.Downloads.IS_PENDING, 0)
-                    context.contentResolver.update(uri, values, null, null)
-                    saved.add(file.name)
-                }
-            } else {
-                @Suppress("DEPRECATION")
-                val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "FGMDownloader").apply { mkdirs() }
-                val dest = File(dir, file.name)
-                file.copyTo(dest, overwrite = true)
-                MediaScannerConnection.scanFile(context, arrayOf(dest.absolutePath), arrayOf(mime), null)
-                saved.add(file.name)
-            }
-        }
-        return saved
-    }
-
-    fun createNotificationChannel(context: Context) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(CHANNEL_ID, "FGMDownloader", NotificationManager.IMPORTANCE_LOW)
-            (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(channel)
-        }
-    }
-
-    fun buildNotification(context: Context, text: String, progress: Int, indeterminate: Boolean): Notification {
-        return NotificationCompat.Builder(context, CHANNEL_ID)
-            .setContentTitle("FGMDownloader")
-            .setContentText(text)
-            .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setOnlyAlertOnce(true)
-            .setOngoing(true)
-            .setProgress(100, progress, indeterminate)
-            .build()
-    }
-
-    fun updateNotification(context: Context, text: String, progress: Int, indeterminate: Boolean) {
-        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.notify(NOTIF_ID, buildNotification(context, text, progress, indeterminate))
-    }
-}
+            val padded = index.toString().padStart
