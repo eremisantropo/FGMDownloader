@@ -28,8 +28,8 @@ import java.io.File
 private const val DESKTOP_CHROME_UA =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
-private const val LINUX_CHROME_UA =
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+private const val FIREFOX_DESKTOP_UA =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0"
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -41,7 +41,9 @@ fun StreamSnifferDialog(
     val context = LocalContext.current
     val detectedStreams = remember { mutableStateListOf<String>() }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
-    var infoBanner by remember { mutableStateOf("Usa i tasti rapidi per accedere oppure avvia il video nella pagina:") }
+    var infoBanner by remember { mutableStateOf("Accedi una sola volta con i tasti qui sotto, poi premi 'Salva e Chiudi':") }
+    var showAdvancedBox by remember { mutableStateOf(false) }
+    var igTokenInput by remember { mutableStateOf("") }
 
     val cookieFilePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
@@ -51,8 +53,8 @@ fun StreamSnifferDialog(
                 val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
                 if (text.isNotBlank()) {
                     File(context.filesDir, "manual_cookies.txt").writeText(text)
-                    infoBanner = "File cookies.txt importato con successo! Premi Salva e Chiudi."
-                    DownloadForegroundService.appendLog("[SESSIONE] File manual_cookies.txt importato correttamente.")
+                    infoBanner = "File cookies.txt salvato! Premi Salva e Chiudi."
+                    DownloadForegroundService.appendLog("[SESSIONE] File manual_cookies.txt importato.")
                 }
             }.onFailure {
                 infoBanner = "Errore lettura file: ${it.message}"
@@ -70,7 +72,7 @@ fun StreamSnifferDialog(
         ) {
             Column(modifier = Modifier.padding(12.dp)) {
                 Text(
-                    text = "Browser Sessione / Sniffer",
+                    text = "Accesso Account / Sniffer",
                     style = MaterialTheme.typography.titleMedium
                 )
                 Text(
@@ -87,10 +89,11 @@ fun StreamSnifferDialog(
                 ) {
                     OutlinedButton(
                         onClick = {
+                            showAdvancedBox = false
                             webViewRef?.apply {
                                 stopLoading()
-                                settings.userAgentString = LINUX_CHROME_UA
-                                loadUrl("https://www.instagram.com/accounts/login/?force_classic_login")
+                                settings.userAgentString = FIREFOX_DESKTOP_UA
+                                loadUrl("https://www.instagram.com/accounts/login/")
                             }
                         },
                         modifier = Modifier.weight(1f),
@@ -100,6 +103,7 @@ fun StreamSnifferDialog(
                     }
                     OutlinedButton(
                         onClick = {
+                            showAdvancedBox = false
                             webViewRef?.apply {
                                 stopLoading()
                                 settings.userAgentString = DESKTOP_CHROME_UA
@@ -112,11 +116,67 @@ fun StreamSnifferDialog(
                         Text("Login FB", style = MaterialTheme.typography.labelSmall)
                     }
                     OutlinedButton(
-                        onClick = { cookieFilePicker.launch("text/*") },
-                        modifier = Modifier.weight(1.1f),
+                        onClick = { showAdvancedBox = !showAdvancedBox },
+                        modifier = Modifier.weight(0.9f),
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
                     ) {
-                        Text("Cookies.txt", style = MaterialTheme.typography.labelSmall)
+                        Text("Avanzate", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+
+                if (showAdvancedBox) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(8.dp)) {
+                            Text(
+                                text = "Opzione alternativa: importa un file cookies.txt oppure incolla un sessionid:",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            OutlinedTextField(
+                                value = igTokenInput,
+                                onValueChange = { igTokenInput = it },
+                                singleLine = true,
+                                placeholder = { Text("Incolla sessionid o cookies.txt") },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Button(
+                                    onClick = {
+                                        val raw = igTokenInput.trim()
+                                        if (raw.isNotEmpty()) {
+                                            val content = if (raw.contains(".instagram.com") || raw.contains("# Netscape")) {
+                                                raw
+                                            } else {
+                                                val cleanVal = raw.removePrefix("sessionid=").trim().trim('"', ';')
+                                                "# Netscape HTTP Cookie File\n.instagram.com\tTRUE\t/\tTRUE\t1893456000\tsessionid\t$cleanVal\n"
+                                            }
+                                            File(context.filesDir, "manual_cookies.txt").writeText(content)
+                                            infoBanner = "Sessione salvata! Premi Salva e Chiudi."
+                                            showAdvancedBox = false
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Salva Token", style = MaterialTheme.typography.labelSmall)
+                                }
+                                OutlinedButton(
+                                    onClick = { cookieFilePicker.launch("text/*") },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("File Cookies.txt", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -131,7 +191,7 @@ fun StreamSnifferDialog(
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 120.dp)
+                            .heightIn(max = 110.dp)
                     ) {
                         items(detectedStreams) { streamUrl ->
                             Card(
@@ -166,7 +226,11 @@ fun StreamSnifferDialog(
                             settings.displayZoomControls = false
                             settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                             settings.mediaPlaybackRequiresUserGesture = false
-                            settings.userAgentString = LINUX_CHROME_UA
+                            settings.userAgentString = if (pageUrl.contains("instagram.com", true)) {
+                                FIREFOX_DESKTOP_UA
+                            } else {
+                                DESKTOP_CHROME_UA
+                            }
 
                             CookieManager.getInstance().setAcceptCookie(true)
                             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
@@ -186,13 +250,13 @@ fun StreamSnifferDialog(
 
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     super.onPageFinished(view, url)
-                                    // Rimuove l'overlay scuro "Apri Instagram / esperienza tablet" che blocca i campi di login
-                                    val cleanupJs = """
+                                    val antiModalJs = """
                                         (function() {
-                                            setInterval(function() {
-                                                document.querySelectorAll('div[role="dialog"], div[style*="fixed"]').forEach(function(el) {
-                                                    var txt = (el.innerText || '').toLowerCase();
-                                                    if (txt.includes('apri instagram') || txt.includes('open instagram') || txt.includes('esperienza completa')) {
+                                            function purgeOverlay() {
+                                                var nodes = document.querySelectorAll('div[role="dialog"], div[role="presentation"], div[style*="fixed"]');
+                                                nodes.forEach(function(el) {
+                                                    var t = (el.innerText || '').toLowerCase();
+                                                    if (t.includes('apri instagram') || t.includes('open instagram') || t.includes('esperienza completa') || t.includes('tablet')) {
                                                         el.remove();
                                                     }
                                                 });
@@ -200,10 +264,15 @@ fun StreamSnifferDialog(
                                                     document.body.style.overflow = 'auto';
                                                     document.body.style.pointerEvents = 'auto';
                                                 }
-                                            }, 400);
+                                            }
+                                            purgeOverlay();
+                                            if (!window.__fgmObserver && document.documentElement) {
+                                                window.__fgmObserver = new MutationObserver(purgeOverlay);
+                                                window.__fgmObserver.observe(document.documentElement, { childList: true, subtree: true });
+                                            }
                                         })();
                                     """.trimIndent()
-                                    view?.evaluateJavascript(cleanupJs, null)
+                                    view?.evaluateJavascript(antiModalJs, null)
                                 }
 
                                 override fun shouldInterceptRequest(
@@ -227,7 +296,7 @@ fun StreamSnifferDialog(
                             }
                             webViewRef = this
                             if (pageUrl.contains("instagram.com", ignoreCase = true)) {
-                                loadUrl("https://www.instagram.com/accounts/login/?force_classic_login")
+                                loadUrl("https://www.instagram.com/accounts/login/")
                             } else {
                                 loadUrl(pageUrl)
                             }
