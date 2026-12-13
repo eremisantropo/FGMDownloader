@@ -28,8 +28,8 @@ import java.io.File
 private const val DESKTOP_CHROME_UA =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
-private const val FIREFOX_DESKTOP_UA =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0"
+private const val IPHONE_SAFARI_UA =
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1"
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -68,7 +68,7 @@ fun StreamSnifferDialog(
             tonalElevation = 6.dp,
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.90f)
+                .fillMaxHeight(0.92f)
         ) {
             Column(modifier = Modifier.padding(12.dp)) {
                 Text(
@@ -92,7 +92,7 @@ fun StreamSnifferDialog(
                             showAdvancedBox = false
                             webViewRef?.apply {
                                 stopLoading()
-                                settings.userAgentString = FIREFOX_DESKTOP_UA
+                                settings.userAgentString = IPHONE_SAFARI_UA
                                 loadUrl("https://www.instagram.com/accounts/login/")
                             }
                         },
@@ -134,7 +134,7 @@ fun StreamSnifferDialog(
                     ) {
                         Column(modifier = Modifier.padding(8.dp)) {
                             Text(
-                                text = "Opzione alternativa: importa un file cookies.txt oppure incolla un sessionid:",
+                                text = "Importa cookies.txt oppure incolla un sessionid:",
                                 style = MaterialTheme.typography.bodySmall
                             )
                             Spacer(modifier = Modifier.height(4.dp))
@@ -219,15 +219,15 @@ fun StreamSnifferDialog(
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
                             settings.databaseEnabled = true
-                            settings.useWideViewPort = false
-                            settings.loadWithOverviewMode = false
+                            settings.useWideViewPort = true
+                            settings.loadWithOverviewMode = true
                             settings.setSupportZoom(true)
                             settings.builtInZoomControls = true
                             settings.displayZoomControls = false
                             settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                             settings.mediaPlaybackRequiresUserGesture = false
                             settings.userAgentString = if (pageUrl.contains("instagram.com", true)) {
-                                FIREFOX_DESKTOP_UA
+                                IPHONE_SAFARI_UA
                             } else {
                                 DESKTOP_CHROME_UA
                             }
@@ -250,29 +250,31 @@ fun StreamSnifferDialog(
 
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     super.onPageFinished(view, url)
-                                    val antiModalJs = """
+                                    val hideOverlayCssJs = """
                                         (function() {
-                                            function purgeOverlay() {
-                                                var nodes = document.querySelectorAll('div[role="dialog"], div[role="presentation"], div[style*="fixed"]');
-                                                nodes.forEach(function(el) {
-                                                    var t = (el.innerText || '').toLowerCase();
-                                                    if (t.includes('apri instagram') || t.includes('open instagram') || t.includes('esperienza completa') || t.includes('tablet')) {
-                                                        el.remove();
+                                            if (!document.getElementById('fgm-anti-overlay')) {
+                                                var st = document.createElement('style');
+                                                st.id = 'fgm-anti-overlay';
+                                                st.innerHTML = 'div[role="dialog"], div[role="presentation"] { display: none !important; opacity: 0 !important; pointer-events: none !important; } body, html { overflow: auto !important; pointer-events: auto !important; }';
+                                                document.head.appendChild(st);
+                                            }
+                                            function hideByText() {
+                                                document.querySelectorAll('div').forEach(function(el) {
+                                                    var cs = window.getComputedStyle(el);
+                                                    if (cs.position === 'fixed' || cs.position === 'absolute') {
+                                                        var t = (el.innerText || '').toLowerCase();
+                                                        if (t.includes('apri instagram') || t.includes('open instagram') || t.includes('esperienza completa') || t.includes('get the instagram app')) {
+                                                            el.style.setProperty('display', 'none', 'important');
+                                                            el.style.setProperty('pointer-events', 'none', 'important');
+                                                        }
                                                     }
                                                 });
-                                                if (document.body) {
-                                                    document.body.style.overflow = 'auto';
-                                                    document.body.style.pointerEvents = 'auto';
-                                                }
                                             }
-                                            purgeOverlay();
-                                            if (!window.__fgmObserver && document.documentElement) {
-                                                window.__fgmObserver = new MutationObserver(purgeOverlay);
-                                                window.__fgmObserver.observe(document.documentElement, { childList: true, subtree: true });
-                                            }
+                                            hideByText();
+                                            setInterval(hideByText, 300);
                                         })();
                                     """.trimIndent()
-                                    view?.evaluateJavascript(antiModalJs, null)
+                                    view?.evaluateJavascript(hideOverlayCssJs, null)
                                 }
 
                                 override fun shouldInterceptRequest(
