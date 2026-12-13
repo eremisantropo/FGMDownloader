@@ -311,6 +311,68 @@ object DownloadServiceHelpers {
         }.getOrDefault("")
     }
 
+    data class PostMedia(val url: String, val preview: String, val isVideo: Boolean)
+
+    // Read only media belonging to the requested Instagram post.
+    fun extractInstagramMedia(pageUrl: String, html: String): List<PostMedia> {
+        val code = Regex("""/(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)""")
+            .find(URI(pageUrl).path.orEmpty())?.groupValues?.get(1) ?: return emptyList()
+        fun best(array: org.json.JSONArray?): String {
+            if (array == null) return ""
+            return (0 until array.length()).mapNotNull { array.optJSONObject(it) }
+                .maxByOrNull { it.optLong("width") * it.optLong("height") }
+                ?.let { it.optString("url").ifBlank { it.optString("src") } }.orEmpty()
+        }
+        fun media(node: JSONObject): PostMedia? {
+            val preview = best(node.optJSONObject("image_versions2")?.optJSONArray("candidates"))
+                .ifBlank { best(node.optJSONArray("display_resources")) }
+                .ifBlank { node.optString("display_url") }
+            val video = best(node.optJSONArray("video_versions")).ifBlank { node.optString("video_url") }
+            val isVideo = node.optBoolean("is_video") || node.optInt("media_type") == 2 || video.isNotBlank()
+            val url = if (isVideo) video else preview
+            if (!url.startsWith("https://")) return null
+            return PostMedia(url, preview, isVideo)
+        }
+        fun visit(value: Any?, depth: Int): List<PostMedia> {
+            if (depth > 60) return emptyList()
+            if (value is JSONObject) {
+                if (value.optString("shortcode") == code || value.optString("code") == code) {
+                    val carousel = value.optJSONArray("carousel_media")
+                    val edges = value.optJSONObject("edge_sidecar_to_children")?.optJSONArray("edges")
+                    val children = carousel ?: edges
+                    if (children != null) {
+                        val found = (0 until children.length()).mapNotNull { i ->
+                            children.optJSONObject(i)?.let { media(it.optJSONObject("node") ?: it) }
+                        }
+                        if (found.isNotEmpty()) return found.distinctBy { it.url }
+                    } else {
+                        media(value)?.let { return listOf(it) }
+                    }
+                }
+                val keys = value.keys()
+                while (keys.hasNext()) {
+                    val found = visit(value.opt(keys.next()), depth + 1)
+                    if (found.isNotEmpty()) return found
+                }
+            } else if (value is org.json.JSONArray) {
+                for (i in 0 until value.length()) {
+                    val found = visit(value.opt(i), depth + 1)
+                    if (found.isNotEmpty()) return found
+                }
+            }
+            return emptyList()
+        }
+        val scripts = Regex("""<script\b[^>]*>([\s\S]*?)</script>""", RegexOption.IGNORE_CASE)
+        for (match in scripts.findAll(html)) {
+            val json = match.groupValues[1].trim()
+            if (!json.startsWith("{") && !json.startsWith("[")) continue
+            val parsed = runCatching { org.json.JSONTokener(json).nextValue() }.getOrNull()
+            val found = visit(parsed, 0)
+            if (found.isNotEmpty()) return found
+        }
+        return emptyList()
+    }
+
     fun extractImageUrlsFromPage(pageUrl: String, cookieHeader: String): List<String> {
         val conn = (URL(pageUrl).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
@@ -325,6 +387,11 @@ object DownloadServiceHelpers {
         val finalUrl = conn.url?.toString() ?: pageUrl
         val rawText = conn.inputStream.bufferedReader().use { it.readText() }
         conn.disconnect()
+
+        val host = URI(pageUrl).host.orEmpty().lowercase()
+        if (host == "instagram.com" || host.endsWith(".instagram.com")) {
+            return extractInstagramMedia(pageUrl, rawText).filter { !it.isVideo }.map { it.url }
+        }
 
         val unescaped = rawText.replace("\\/", "/").replace("\\u0026", "&").replace("&amp;", "&")
         val baseUri = URI(finalUrl)
