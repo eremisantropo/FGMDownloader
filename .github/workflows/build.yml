@@ -31,10 +31,10 @@ jobs:
           chmod +x ./gradlew
 
       - name: Build Debug APK
-        run: ./gradlew assembleDebug --stacktrace --refresh-dependencies
+        run: ./gradlew assembleDebug --stacktrace
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: FGMDownloader-v13-APK
+          name: FGMDownloader-v14-APK
           path: app/build/outputs/apk/debug/app-debug.apk
