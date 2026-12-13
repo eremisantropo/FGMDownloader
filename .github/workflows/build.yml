@@ -1,4 +1,37 @@
-- name: Generate FGM app icon
+name: Build FGMDownloader APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "**" ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Ensure Gradle Wrapper exists
+        run: |
+          if [ ! -f "./gradlew" ]; then
+            gradle wrapper --gradle-version 8.11.1 --distribution-type bin
+          fi
+          chmod +x ./gradlew
+
+      - name: Generate FGM app icon
         run: |
           python3 - <<'EOF'
           import math
@@ -74,7 +107,7 @@
 
               raw_rows = bytearray()
               for y in range(h):
-                  raw_rows.append(0)  # PNG filter type 0
+                  raw_rows.append(0)
                   py = y + 0.5
                   ty = py / h
                   for x in range(w):
@@ -130,3 +163,12 @@
                   f.write(png_bytes)
           print("Generated pure-Python ic_fgm_launcher.png icons.")
           EOF
+
+      - name: Build Debug APK
+        run: ./gradlew assembleDebug --stacktrace
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FGMDownloader-v14-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
