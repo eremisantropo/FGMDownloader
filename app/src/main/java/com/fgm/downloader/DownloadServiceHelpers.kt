@@ -373,6 +373,44 @@ object DownloadServiceHelpers {
         return emptyList()
     }
 
+    fun analyzePostMedia(pageUrl: String): List<PostMedia> {
+        val host = URI(pageUrl).host.orEmpty().lowercase()
+        if (host == "instagram.com" || host.endsWith(".instagram.com")) {
+            val conn = (URL(pageUrl).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                connectTimeout = 15000
+                readTimeout = 15000
+                setRequestProperty("User-Agent", MOBILE_USER_AGENT)
+                CookieManager.getInstance().getCookie(pageUrl)?.let { setRequestProperty("Cookie", it) }
+            }
+            val html = try { conn.inputStream.bufferedReader().use { it.readText() } } finally { conn.disconnect() }
+            val items = extractInstagramMedia(pageUrl, html)
+            if (items.isNotEmpty()) return items
+        }
+        return extractImageUrlsFromPage(pageUrl, "").map { PostMedia(it, it, false) }
+    }
+
+    fun downloadPostVideo(url: String, workDir: File, index: Int, page: String): File? {
+        val file = File(workDir, "fgm_" + System.currentTimeMillis() + "_" + index + ".mp4")
+        return try {
+            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                connectTimeout = 15000
+                readTimeout = 30000
+                setRequestProperty("User-Agent", MOBILE_USER_AGENT)
+                setRequestProperty("Referer", page)
+            }
+            try {
+                if (conn.responseCode !in 200..299 || !conn.contentType.orEmpty().startsWith("video/mp4")) return null
+                conn.inputStream.use { input -> file.outputStream().use { input.copyTo(it) } }
+                if (file.length() > 0) file else null
+            } finally { conn.disconnect() }
+        } catch (e: Exception) {
+            file.delete()
+            null
+        }
+    }
+
     fun extractImageUrlsFromPage(pageUrl: String, cookieHeader: String): List<String> {
         val conn = (URL(pageUrl).openConnection() as HttpURLConnection).apply {
             instanceFollowRedirects = false
