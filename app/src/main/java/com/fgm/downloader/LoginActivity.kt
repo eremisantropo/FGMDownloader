@@ -53,6 +53,7 @@ class LoginActivity : ComponentActivity() {
     @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         val startUrl = intent.getStringExtra(EXTRA_INITIAL_URL).orEmpty().ifBlank {
             "https://x.com/login"
         }
@@ -104,22 +105,16 @@ class LoginActivity : ComponentActivity() {
                             WebView(ctx).apply {
                                 isFocusable = true
                                 isFocusableInTouchMode = true
-                                setOnTouchListener { v, _ ->
-                                    v.requestFocusFromTouch()
-                                    false
-                                }
                                 settings.javaScriptEnabled = true
                                 settings.domStorageEnabled = true
                                 settings.databaseEnabled = true
                                 settings.useWideViewPort = true
                                 settings.loadWithOverviewMode = true
-                                settings.setSupportZoom(true)
-                                settings.builtInZoomControls = true
+                                settings.setSupportZoom(false)
+                                settings.builtInZoomControls = false
                                 settings.displayZoomControls = false
-                                settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                                 settings.mediaPlaybackRequiresUserGesture = false
-                                settings.userAgentString =
-                                    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
                                 CookieManager.getInstance().setAcceptCookie(true)
                                 CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
