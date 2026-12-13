@@ -1,6 +1,7 @@
 package com.fgm.downloader
 
 import android.annotation.SuppressLint
+import android.content.Intent
 import android.net.Uri
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
@@ -23,13 +24,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import java.io.File
 
-private const val DESKTOP_CHROME_UA =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-
-private const val IPHONE_SAFARI_UA =
-    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1"
+private const val ANDROID_CHROME_UA =
+    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -41,9 +40,20 @@ fun StreamSnifferDialog(
     val context = LocalContext.current
     val detectedStreams = remember { mutableStateListOf<String>() }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
-    var infoBanner by remember { mutableStateOf("Accedi una sola volta con i tasti qui sotto, poi premi 'Salva e Chiudi':") }
+    var infoBanner by remember { mutableStateOf("Usa i tasti per aprire nel browser o importare sessione/cookies:") }
     var showAdvancedBox by remember { mutableStateOf(false) }
     var igTokenInput by remember { mutableStateOf("") }
+
+    fun openExternalBrowser(url: String) {
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        }.onFailure {
+            infoBanner = "Impossibile aprire il browser esterno: ${it.message}"
+        }
+    }
 
     val cookieFilePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
@@ -62,17 +72,20 @@ fun StreamSnifferDialog(
         }
     }
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Surface(
             shape = MaterialTheme.shapes.large,
             tonalElevation = 6.dp,
             modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(0.92f)
+                .fillMaxWidth(0.96f)
+                .fillMaxHeight(0.90f)
         ) {
             Column(modifier = Modifier.padding(12.dp)) {
                 Text(
-                    text = "Accesso Account / Sniffer",
+                    text = "Accesso Account / Sniffer v4",
                     style = MaterialTheme.typography.titleMedium
                 )
                 Text(
@@ -88,32 +101,18 @@ fun StreamSnifferDialog(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     OutlinedButton(
-                        onClick = {
-                            showAdvancedBox = false
-                            webViewRef?.apply {
-                                stopLoading()
-                                settings.userAgentString = IPHONE_SAFARI_UA
-                                loadUrl("https://www.instagram.com/accounts/login/")
-                            }
-                        },
+                        onClick = { openExternalBrowser("https://www.instagram.com/accounts/login/") },
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
                     ) {
-                        Text("Login IG", style = MaterialTheme.typography.labelSmall)
+                        Text("Browser IG", style = MaterialTheme.typography.labelSmall)
                     }
                     OutlinedButton(
-                        onClick = {
-                            showAdvancedBox = false
-                            webViewRef?.apply {
-                                stopLoading()
-                                settings.userAgentString = DESKTOP_CHROME_UA
-                                loadUrl("https://www.facebook.com/login/")
-                            }
-                        },
+                        onClick = { openExternalBrowser("https://x.com/i/flow/login") },
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
                     ) {
-                        Text("Login FB", style = MaterialTheme.typography.labelSmall)
+                        Text("Browser X", style = MaterialTheme.typography.labelSmall)
                     }
                     OutlinedButton(
                         onClick = { showAdvancedBox = !showAdvancedBox },
@@ -216,21 +215,15 @@ fun StreamSnifferDialog(
                 AndroidView(
                     factory = { ctx ->
                         WebView(ctx).apply {
+                            setBackgroundColor(android.graphics.Color.WHITE)
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
                             settings.databaseEnabled = true
-                            settings.useWideViewPort = true
-                            settings.loadWithOverviewMode = true
-                            settings.setSupportZoom(true)
-                            settings.builtInZoomControls = true
-                            settings.displayZoomControls = false
+                            settings.useWideViewPort = false
+                            settings.loadWithOverviewMode = false
                             settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                             settings.mediaPlaybackRequiresUserGesture = false
-                            settings.userAgentString = if (pageUrl.contains("instagram.com", true)) {
-                                IPHONE_SAFARI_UA
-                            } else {
-                                DESKTOP_CHROME_UA
-                            }
+                            settings.userAgentString = ANDROID_CHROME_UA
 
                             CookieManager.getInstance().setAcceptCookie(true)
                             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
@@ -246,35 +239,6 @@ fun StreamSnifferDialog(
                                         return true
                                     }
                                     return false
-                                }
-
-                                override fun onPageFinished(view: WebView?, url: String?) {
-                                    super.onPageFinished(view, url)
-                                    val hideOverlayCssJs = """
-                                        (function() {
-                                            if (!document.getElementById('fgm-anti-overlay')) {
-                                                var st = document.createElement('style');
-                                                st.id = 'fgm-anti-overlay';
-                                                st.innerHTML = 'div[role="dialog"], div[role="presentation"] { display: none !important; opacity: 0 !important; pointer-events: none !important; } body, html { overflow: auto !important; pointer-events: auto !important; }';
-                                                document.head.appendChild(st);
-                                            }
-                                            function hideByText() {
-                                                document.querySelectorAll('div').forEach(function(el) {
-                                                    var cs = window.getComputedStyle(el);
-                                                    if (cs.position === 'fixed' || cs.position === 'absolute') {
-                                                        var t = (el.innerText || '').toLowerCase();
-                                                        if (t.includes('apri instagram') || t.includes('open instagram') || t.includes('esperienza completa') || t.includes('get the instagram app')) {
-                                                            el.style.setProperty('display', 'none', 'important');
-                                                            el.style.setProperty('pointer-events', 'none', 'important');
-                                                        }
-                                                    }
-                                                });
-                                            }
-                                            hideByText();
-                                            setInterval(hideByText, 300);
-                                        })();
-                                    """.trimIndent()
-                                    view?.evaluateJavascript(hideOverlayCssJs, null)
                                 }
 
                                 override fun shouldInterceptRequest(
@@ -297,9 +261,7 @@ fun StreamSnifferDialog(
                                 }
                             }
                             webViewRef = this
-                            if (pageUrl.contains("instagram.com", ignoreCase = true)) {
-                                loadUrl("https://www.instagram.com/accounts/login/")
-                            } else {
+                            if (pageUrl.isNotBlank()) {
                                 loadUrl(pageUrl)
                             }
                         }
