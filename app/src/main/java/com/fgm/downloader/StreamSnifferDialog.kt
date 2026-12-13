@@ -33,7 +33,7 @@ private const val ANDROID_MOBILE_UA =
 private const val IPHONE_SAFARI_UA =
     "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1"
 
-@SuppressLint("SetJavaScriptEnabled")
+@SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 @Composable
 fun StreamSnifferDialog(
     pageUrl: String,
@@ -43,9 +43,12 @@ fun StreamSnifferDialog(
     val context = LocalContext.current
     val detectedStreams = remember { mutableStateListOf<String>() }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
-    var infoBanner by remember { mutableStateOf("Usa Login IG / Browser X oppure Avanzate per cookie e sessione:") }
+    var infoBanner by remember { mutableStateOf("Compila il login nella finestra o usa Avanzate / Browser:") }
     var showAdvancedBox by remember { mutableStateOf(false) }
     var igTokenInput by remember { mutableStateOf("") }
+
+    val isXUrl = pageUrl.contains("x.com", ignoreCase = true) || pageUrl.contains("twitter.com", ignoreCase = true)
+    val isIgUrl = pageUrl.contains("instagram.com", ignoreCase = true)
 
     fun openExternalBrowser(url: String) {
         runCatching {
@@ -88,7 +91,7 @@ fun StreamSnifferDialog(
         ) {
             Column(modifier = Modifier.padding(10.dp)) {
                 Text(
-                    text = "Accesso Account / Sniffer v7",
+                    text = "Accesso Account / Sniffer v8",
                     style = MaterialTheme.typography.titleMedium
                 )
                 Text(
@@ -108,6 +111,8 @@ fun StreamSnifferDialog(
                             showAdvancedBox = false
                             webViewRef?.apply {
                                 stopLoading()
+                                settings.useWideViewPort = true
+                                settings.loadWithOverviewMode = true
                                 settings.userAgentString = IPHONE_SAFARI_UA
                                 loadUrl("https://www.instagram.com/accounts/login/")
                             }
@@ -118,11 +123,20 @@ fun StreamSnifferDialog(
                         Text("Login IG", style = MaterialTheme.typography.labelSmall)
                     }
                     OutlinedButton(
-                        onClick = { openExternalBrowser("https://x.com/i/flow/login") },
+                        onClick = {
+                            showAdvancedBox = false
+                            webViewRef?.apply {
+                                stopLoading()
+                                settings.useWideViewPort = false
+                                settings.loadWithOverviewMode = false
+                                settings.userAgentString = ANDROID_MOBILE_UA
+                                loadUrl("https://x.com/i/flow/login")
+                            }
+                        },
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
                     ) {
-                        Text("Browser X", style = MaterialTheme.typography.labelSmall)
+                        Text("Login X", style = MaterialTheme.typography.labelSmall)
                     }
                     OutlinedButton(
                         onClick = { showAdvancedBox = !showAdvancedBox },
@@ -197,6 +211,26 @@ fun StreamSnifferDialog(
                                     Text("File Cookies.txt", style = MaterialTheme.typography.labelSmall)
                                 }
                             }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { openExternalBrowser("https://www.instagram.com/accounts/login/") },
+                                    modifier = Modifier.weight(1f),
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+                                ) {
+                                    Text("Browser IG", style = MaterialTheme.typography.labelSmall)
+                                }
+                                OutlinedButton(
+                                    onClick = { openExternalBrowser("https://x.com/i/flow/login") },
+                                    modifier = Modifier.weight(1f),
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+                                ) {
+                                    Text("Browser X", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
                         }
                     }
                 }
@@ -238,17 +272,23 @@ fun StreamSnifferDialog(
                     factory = { ctx ->
                         WebView(ctx).apply {
                             setBackgroundColor(android.graphics.Color.WHITE)
+                            isFocusable = true
+                            isFocusableInTouchMode = true
+                            setOnTouchListener { v, _ ->
+                                v.requestFocusFromTouch()
+                                false
+                            }
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
                             settings.databaseEnabled = true
-                            settings.useWideViewPort = true
-                            settings.loadWithOverviewMode = true
+                            settings.useWideViewPort = !isXUrl
+                            settings.loadWithOverviewMode = !isXUrl
                             settings.setSupportZoom(true)
                             settings.builtInZoomControls = true
                             settings.displayZoomControls = false
                             settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                             settings.mediaPlaybackRequiresUserGesture = false
-                            settings.userAgentString = if (pageUrl.contains("instagram.com", ignoreCase = true)) {
+                            settings.userAgentString = if (isIgUrl) {
                                 IPHONE_SAFARI_UA
                             } else {
                                 ANDROID_MOBILE_UA
@@ -270,23 +310,27 @@ fun StreamSnifferDialog(
                                     }
                                     if (lowerTarget.contains("instagram.com")) {
                                         view?.settings?.userAgentString = IPHONE_SAFARI_UA
+                                    } else if (lowerTarget.contains("x.com") || lowerTarget.contains("twitter.com")) {
+                                        view?.settings?.useWideViewPort = false
+                                        view?.settings?.loadWithOverviewMode = false
+                                        view?.settings?.userAgentString = ANDROID_MOBILE_UA
                                     }
                                     return false
                                 }
 
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     super.onPageFinished(view, url)
-                                    val fitFormJs = """
+                                    val fitInputsJs = """
                                         (function() {
-                                            if (!document.getElementById('fgm-x-form-fit')) {
+                                            if (!document.getElementById('fgm-x-inputs')) {
                                                 var st = document.createElement('style');
-                                                st.id = 'fgm-x-form-fit';
-                                                st.innerHTML = 'html, body { max-width: 100vw !important; overflow-x: hidden !important; } input, textarea, [contenteditable="true"] { max-width: 100% !important; box-sizing: border-box !important; font-size: 16px !important; }';
+                                                st.id = 'fgm-x-inputs';
+                                                st.innerHTML = 'input, textarea { min-height: 44px !important; max-width: 100% !important; box-sizing: border-box !important; font-size: 16px !important; }';
                                                 document.head.appendChild(st);
                                             }
                                         })();
                                     """.trimIndent()
-                                    view?.evaluateJavascript(fitFormJs, null)
+                                    view?.evaluateJavascript(fitInputsJs, null)
                                 }
 
                                 override fun shouldInterceptRequest(
