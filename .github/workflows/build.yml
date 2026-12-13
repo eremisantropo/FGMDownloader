@@ -8,6 +8,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -29,6 +30,110 @@ jobs:
             gradle wrapper --gradle-version 8.11.1 --distribution-type bin
           fi
           chmod +x ./gradlew
+
+      - name: Generate FGM app icon
+        run: |
+          python3 - <<'EOF'
+          import math
+          import os
+          from PIL import Image, ImageDraw
+
+          sizes = {
+              "mipmap-mdpi": 48,
+              "mipmap-hdpi": 72,
+              "mipmap-xhdpi": 96,
+              "mipmap-xxhdpi": 144,
+              "mipmap-xxxhdpi": 192,
+          }
+
+          def render_icon(px: int) -> Image.Image:
+              scale = 4
+              w = px * scale
+              h = px * scale
+              base = Image.new("RGBA", (w, h), (10, 34, 57, 255))
+
+              # Sfondo blu sfumato + leggero bagliore in alto a destra
+              for y in range(h):
+                  ty = y / max(1, h - 1)
+                  for x in range(w):
+                      tx = x / max(1, w - 1)
+                      t = 0.55 * tx + 0.45 * ty
+                      r = int(21 * (1 - t) + 10 * t)
+                      g = int(67 * (1 - t) + 34 * t)
+                      b = int(107 * (1 - t) + 57 * t)
+
+                      dx = tx - 0.78
+                      dy = ty - 0.18
+                      dist = math.sqrt(dx * dx + dy * dy)
+                      glow = max(0.0, 1.0 - dist / 0.45) ** 2 * 0.22
+                      r = min(255, int(r + 100 * glow))
+                      g = min(255, int(g + 181 * glow))
+                      b = min(255, int(b + 246 * glow))
+                      base.putpixel((x, y), (r, g, b, 255))
+
+              draw = ImageDraw.Draw(base)
+
+              # Freccia bianca verso il basso
+              shaft_w = w * 0.16
+              shaft_left = w * 0.5 - shaft_w / 2.0
+              shaft_right = w * 0.5 + shaft_w / 2.0
+              shaft_top = h * 0.18
+              head_top = h * 0.44
+              head_bottom = h * 0.67
+
+              arrow_poly = [
+                  (shaft_left, shaft_top),
+                  (shaft_right, shaft_top),
+                  (shaft_right, head_top),
+                  (w * 0.74, head_top),
+                  (w * 0.5, head_bottom),
+                  (w * 0.26, head_top),
+                  (shaft_left, head_top),
+              ]
+              draw.polygon(arrow_poly, fill=(255, 255, 255, 255))
+
+              # Barra/vaschetta turchese con dettaglio interno scuro
+              bar_left = w * 0.18
+              bar_top = h * 0.75
+              bar_right = w * 0.82
+              bar_bottom = h * 0.88
+              rad = (bar_bottom - bar_top) / 2.0
+
+              draw.rounded_rectangle(
+                  [bar_left, bar_top, bar_right, bar_bottom],
+                  radius=rad,
+                  fill=(38, 224, 194, 255)
+              )
+
+              inner_w = (bar_right - bar_left) * 0.72
+              inner_h = (bar_bottom - bar_top) * 0.28
+              inner_left = bar_left + ((bar_right - bar_left) - inner_w) / 2.0
+              inner_top = bar_top + ((bar_bottom - bar_top) - inner_h) / 2.0
+              draw.rounded_rectangle(
+                  [inner_left, inner_top, inner_left + inner_w, inner_top + inner_h],
+                  radius=inner_h / 2.0,
+                  fill=(11, 59, 69, 255)
+              )
+
+              # Angoli arrotondati come icona launcher
+              mask = Image.new("L", (w, h), 0)
+              ImageDraw.Draw(mask).rounded_rectangle(
+                  [0, 0, w, h],
+                  radius=w * 0.20,
+                  fill=255
+              )
+              out = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+              out.paste(base, (0, 0), mask)
+              return out.resize((px, px), Image.Resampling.LANCZOS)
+
+          res_root = "app/src/main/res"
+          for folder, px in sizes.items():
+              out_dir = os.path.join(res_root, folder)
+              os.makedirs(out_dir, exist_ok=True)
+              icon = render_icon(px)
+              icon.save(os.path.join(out_dir, "ic_fgm_launcher.png"), format="PNG")
+          print("Generated ic_fgm_launcher.png across mipmap densities.")
+          EOF
 
       - name: Build Debug APK
         run: ./gradlew assembleDebug --stacktrace
