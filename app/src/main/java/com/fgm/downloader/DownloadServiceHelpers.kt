@@ -8,21 +8,30 @@ import android.content.Context
 import android.media.MediaScannerConnection
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import android.webkit.CookieManager
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.core.app.NotificationCompat
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
 import java.net.URLDecoder
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 object DownloadServiceHelpers {
 
     const val CHANNEL_ID = "fgm_downloader_channel"
     const val NOTIF_ID = 1301
     const val MOBILE_USER_AGENT =
-        "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1"
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
     fun normalizeAndResolveUrl(raw: String): String {
         var current = raw.trim()
@@ -72,7 +81,130 @@ object DownloadServiceHelpers {
         }.getOrDefault(current)
     }
 
+    /**
+     * Paracadute automatico per Instagram/Facebook quando yt-dlp viene bloccato:
+     * 1. Prova l'endpoint /embed/ pubblico (senza login)
+     * 2. Se non basta, apre una WebView invisibile per 9 secondi per catturare il flusso video reale
+     */
+    fun resolveMetaDirectVideoFallback(context: Context, pageUrl: String): String? {
+        val lower = pageUrl.lowercase()
+        if ("instagram.com" !in lower && "facebook.com" !in lower && "fb.watch" !in lower) {
+            return null
+        }
+
+        // Tentativo A: Endpoint /embed/ per Instagram (spesso restituisce video_url in chiaro senza login)
+        if ("instagram.com" in lower) {
+            val shortcodeMatch = Regex("""instagram\.com/(?:reel|reels|p|tv)/([A-Za-z0-9_-]+)""").find(pageUrl)
+            if (shortcodeMatch != null) {
+                val shortcode = shortcodeMatch.groupValues[1]
+                val embedUrl = "https://www.instagram.com/p/$shortcode/embed/captioned/"
+                val directFromEmbed = extractVideoUrlFromHtml(embedUrl)
+                if (!directFromEmbed.isNullOrBlank()) return directFromEmbed
+            }
+        }
+
+        // Tentativo B: Parsing HTML diretto con header browser desktop
+        val directFromHtml = extractVideoUrlFromHtml(pageUrl)
+        if (!directFromHtml.isNullOrBlank()) return directFromHtml
+
+        // Tentativo C: WebView invisibile in background per intercettare .mp4/.m3u8
+        return sniffStreamHeadless(context, pageUrl)
+    }
+
+    private fun extractVideoUrlFromHtml(targetUrl: String): String? {
+        return runCatching {
+            val conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                instanceFollowRedirects = true
+                connectTimeout = 12000
+                readTimeout = 12000
+                setRequestProperty("User-Agent", MOBILE_USER_AGENT)
+                setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                setRequestProperty("Accept-Language", "it-IT,it;q=0.9,en-US;q=0.8,en;q=0.7")
+                setRequestProperty("Sec-Fetch-Mode", "navigate")
+            }
+            val html = conn.inputStream.bufferedReader().use { it.readText() }
+            conn.disconnect()
+
+            val clean = html.replace("\\/", "/").replace("\\u0026", "&").replace("&amp;", "&")
+            val patterns = listOf(
+                Regex(""""video_url"\s*:\s*"(https?://[^"]+\.mp4[^"]*)""""),
+                Regex(""""browser_native_hd_url"\s*:\s*"(https?://[^"]+\.mp4[^"]*)""""),
+                Regex(""""browser_native_sd_url"\s*:\s*"(https?://[^"]+\.mp4[^"]*)""""),
+                Regex(""""playable_url_quality_hd"\s*:\s*"(https?://[^"]+\.mp4[^"]*)""""),
+                Regex(""""playable_url"\s*:\s*"(https?://[^"]+\.mp4[^"]*)""""),
+                Regex("""<meta\s+property=["']og:video(?::secure_url)?["']\s+content=["'](https?://[^"']+)["']""", RegexOption.IGNORE_CASE)
+            )
+            for (rx in patterns) {
+                val found = rx.find(clean)?.groupValues?.getOrNull(1)
+                if (!found.isNullOrBlank() && found.startsWith("http")) {
+                    return@runCatching found
+                }
+            }
+            null
+        }.getOrNull()
+    }
+
+    private fun sniffStreamHeadless(context: Context, pageUrl: String): String? {
+        var capturedUrl: String? = null
+        val latch = CountDownLatch(1)
+        val mainHandler = Handler(Looper.getMainLooper())
+        var webView: WebView? = null
+
+        mainHandler.post {
+            runCatching {
+                webView = WebView(context.applicationContext).apply {
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    settings.mediaPlaybackRequiresUserGesture = false
+                    settings.userAgentString = MOBILE_USER_AGENT
+                    CookieManager.getInstance().setAcceptCookie(true)
+                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                            val u = request?.url?.toString().orEmpty()
+                            return !u.startsWith("http://") && !u.startsWith("https://")
+                        }
+
+                        override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                            val u = request?.url?.toString().orEmpty()
+                            val l = u.lowercase()
+                            if (capturedUrl == null &&
+                                (l.contains(".mp4") || l.contains(".m3u8")) &&
+                                ("scontent" in l || "fbcdn" in l || "cdninstagram" in l || l.contains(".m3u8")) &&
+                                "bytestart" !in l
+                            ) {
+                                capturedUrl = u
+                                latch.countDown()
+                            }
+                            return super.shouldInterceptRequest(view, request)
+                        }
+                    }
+                    loadUrl(pageUrl)
+                }
+            }.onFailure { latch.countDown() }
+        }
+
+        latch.await(9, TimeUnit.SECONDS)
+
+        mainHandler.post {
+            runCatching {
+                webView?.stopLoading()
+                webView?.destroy()
+            }
+        }
+        return capturedUrl
+    }
+
     fun buildCookieFileFromWebView(targetUrl: String, workDir: File): File? {
+        val manualFile = File(workDir.parentFile, "manual_cookies.txt")
+        if (manualFile.exists() && manualFile.length() > 20L) {
+            return File(workDir, "fgm_cookies.txt").apply {
+                writeText(manualFile.readText())
+            }
+        }
+
         return runCatching {
             val cm = CookieManager.getInstance()
             cm.flush()
