@@ -62,7 +62,11 @@ class DownloadForegroundService : Service() {
         }
 
         fun clearLogs() {
-            _uiState.value = _uiState.value.copy(logs = emptyList(), progress = 0f, statusText = "Pronto")
+            _uiState.value = _uiState.value.copy(
+                logs = emptyList(),
+                progress = 0f,
+                statusText = "Pronto"
+            )
         }
     }
 
@@ -90,7 +94,10 @@ class DownloadForegroundService : Service() {
             ACTION_SCAN_SUBS -> {
                 val url = intent.getStringExtra(EXTRA_URL)?.trim().orEmpty()
                 if (url.isNotEmpty()) {
-                    startForeground(NOTIF_ID, buildNotification("Rilevamento sottotitoli...", 0, indeterminate = true))
+                    startForeground(
+                        NOTIF_ID,
+                        buildNotification("Rilevamento sottotitoli...", 0, indeterminate = true)
+                    )
                     runScanSubs(url)
                 }
             }
@@ -100,7 +107,10 @@ class DownloadForegroundService : Service() {
                 val subLang = intent.getStringExtra(EXTRA_SUB_LANG) ?: "NESSUNO"
                 val embedSubs = intent.getBooleanExtra(EXTRA_EMBED_SUBS, true)
                 if (url.isNotEmpty()) {
-                    startForeground(NOTIF_ID, buildNotification("Download in corso...", 0, indeterminate = true))
+                    startForeground(
+                        NOTIF_ID,
+                        buildNotification("Download in corso...", 0, indeterminate = true)
+                    )
                     runDownload(url, subLang, embedSubs)
                 }
             }
@@ -108,7 +118,10 @@ class DownloadForegroundService : Service() {
             ACTION_DOWNLOAD_IMAGES -> {
                 val url = intent.getStringExtra(EXTRA_URL)?.trim().orEmpty()
                 if (url.isNotEmpty()) {
-                    startForeground(NOTIF_ID, buildNotification("Estrazione immagini...", 0, indeterminate = true))
+                    startForeground(
+                        NOTIF_ID,
+                        buildNotification("Estrazione immagini...", 0, indeterminate = true)
+                    )
                     runDownloadImages(url)
                 }
             }
@@ -149,10 +162,16 @@ class DownloadForegroundService : Service() {
 
                 _uiState.value = _uiState.value.copy(
                     isRunning = false,
-                    statusText = if (foundLangs.isEmpty()) "Nessun sottotitolo rilevato" else "Trovate ${foundLangs.size} lingue",
+                    statusText = if (foundLangs.isEmpty()) {
+                        "Nessun sottotitolo rilevato"
+                    } else {
+                        "Trovate ${foundLangs.size} lingue"
+                    },
                     detectedSubs = finalOptions
                 )
-                appendLog("[OK] Lingue disponibili: ${foundLangs.joinToString(", ").ifEmpty { "nessuna" }}")
+                appendLog(
+                    "[OK] Lingue disponibili: ${foundLangs.joinToString(", ").ifEmpty { "nessuna" }}"
+                )
             } catch (e: Exception) {
                 appendLog("[ERRORE] ${e.message}")
                 _uiState.value = _uiState.value.copy(
@@ -267,109 +286,4 @@ class DownloadForegroundService : Service() {
                 var savedCount = 0
                 imageUrls.forEachIndexed { index, imgUrl ->
                     val pct = (((index + 1).toFloat() / imageUrls.size.coerceAtLeast(1)) * 100f).toInt()
-                    _uiState.value = _uiState.value.copy(
-                        progress = pct / 100f,
-                        statusText = "Salvataggio immagine ${index + 1}/${imageUrls.size}"
-                    )
-                    updateNotification("Immagine ${index + 1}/${imageUrls.size}", pct, indeterminate = false)
-
-                    val downloaded = downloadSingleImage(imgUrl, workDir, index + 1)
-                    if (downloaded != null) {
-                        savedCount++
-                    }
-                }
-
-                val exported = exportToPublicDownloads(workDir)
-                exported.forEach { name ->
-                    appendLog("[SALVATO] Download/FGMDownloader/$name")
-                }
-
-                _uiState.value = _uiState.value.copy(
-                    isRunning = false,
-                    progress = if (exported.isNotEmpty()) 1f else 0f,
-                    statusText = if (exported.isNotEmpty()) "Salvati ${exported.size} file" else "Nessuna immagine salvata"
-                )
-                if (savedCount == 0) {
-                    appendLog("[AVVISO] Nessuna immagine scaricabile trovata (il sito potrebbe richiedere login o caricare immagini via script).")
-                }
-            } catch (e: Exception) {
-                appendLog("[ERRORE IMMAGINI] ${e.message}")
-                _uiState.value = _uiState.value.copy(
-                    isRunning = false,
-                    statusText = "Errore immagini"
-                )
-            } finally {
-                workDir.deleteRecursively()
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
-            }
-        }
-    }
-
-    private fun extractImageUrlsFromPage(pageUrl: String): List<String> {
-        val conn = (URL(pageUrl).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = 15000
-            readTimeout = 15000
-            setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/124.0 Mobile Safari/537.36")
-        }
-        val html = conn.inputStream.bufferedReader().use { it.readText() }
-        conn.disconnect()
-
-        val baseUri = URI(pageUrl)
-        val candidates = LinkedHashSet<String>()
-
-        val srcRegex = Regex("""(?:src|data-src|href)\s*=\s*["']([^"']+\.(?:jpg|jpeg|png|webp)(?:\?[^"']*)?)["']""", RegexOption.IGNORE_CASE)
-        srcRegex.findAll(html).forEach { match ->
-            val raw = match.groupValues[1].replace("&amp;", "&")
-            runCatching {
-                val resolved = baseUri.resolve(raw).toString()
-                if (resolved.startsWith("http://") || resolved.startsWith("https://")) {
-                    candidates.add(resolved)
-                }
-            }
-        }
-        return candidates.toList()
-    }
-
-    private fun downloadSingleImage(imgUrl: String, outDir: File, idx: Int): File? {
-        return runCatching {
-            val conn = (URL(imgUrl).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 15000
-                readTimeout = 15000
-                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/124.0 Mobile Safari/537.36")
-            }
-            val contentType = conn.contentType.orEmpty().lowercase()
-            val ext = when {
-                "png" in contentType || imgUrl.lowercase().contains(".png") -> "png"
-                "webp" in contentType || imgUrl.lowercase().contains(".webp") -> "webp"
-                else -> "jpg"
-            }
-            val target = File(outDir, "fgm_img_${System.currentTimeMillis()}_$idx.$ext")
-            conn.inputStream.use { input ->
-                target.outputStream().use { out -> input.copyTo(out) }
-            }
-            conn.disconnect()
-            if (target.length() < 1024L) {
-                target.delete()
-                null
-            } else {
-                target
-            }
-        }.getOrNull()
-    }
-
-    private fun parseAvailableLanguages(output: String): List<String> {
-        val defaultPriority = listOf("it", "en", "es", "fr", "de", "ar")
-        val found = mutableSetOf<String>()
-        val regex = Regex("""^([a-zA-Z]{2,3}(?:-[a-zA-Z0-9]+)?)\s+""")
-        output.lines().forEach { line ->
-            val trimmed = line.trim()
-            val match = regex.find(trimmed)
-            if (match != null) {
-                val code = match.groupValues[1].lowercase()
-                if (code !in listOf("language", "info", "warning", "error")) {
-                    found.add(code.substringBefore("-"))
-                }
-            }
+                    _uiState.value = _uiState.value
