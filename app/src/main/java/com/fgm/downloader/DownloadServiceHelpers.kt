@@ -1,0 +1,315 @@
+package com.fgm.downloader
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.ContentValues
+import android.content.Context
+import android.media.MediaScannerConnection
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.webkit.CookieManager
+import androidx.core.app.NotificationCompat
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URI
+import java.net.URL
+import java.net.URLDecoder
+
+object DownloadServiceHelpers {
+
+    const val CHANNEL_ID = "fgm_downloader_channel"
+    const val NOTIF_ID = 1301
+    const val MOBILE_USER_AGENT =
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1"
+
+    fun normalizeAndResolveUrl(raw: String): String {
+        var current = raw.trim()
+
+        if (current.contains("l.facebook.com/l.php") || current.contains("lm.facebook.com/l.php")) {
+            val match = Regex("""[?&]u=([^&]+)""").find(current)
+            if (match != null) {
+                current = runCatching {
+                    URLDecoder.decode(match.groupValues[1], "UTF-8")
+                }.getOrDefault(current)
+            }
+        }
+
+        val lower = current.lowercase()
+        val needsRedirect = lower.contains("fb.watch") ||
+            lower.contains("/share/") ||
+            lower.contains("vm.tiktok.com") ||
+            lower.contains("vt.tiktok.com") ||
+            lower.contains("bit.ly/") ||
+            lower.contains("t.co/")
+
+        if (needsRedirect) {
+            runCatching {
+                val conn = (URL(current).openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = true
+                    connectTimeout = 8000
+                    readTimeout = 8000
+                    setRequestProperty("User-Agent", MOBILE_USER_AGENT)
+                }
+                conn.responseCode
+                val resolved = conn.url?.toString()
+                conn.disconnect()
+                if (!resolved.isNullOrBlank() && resolved.startsWith("http")) {
+                    current = resolved
+                }
+            }
+        }
+
+        return runCatching {
+            val uri = URI(current)
+            val query = uri.rawQuery ?: return@runCatching current
+            val blocked = setOf("igsh", "igshid", "fbclid", "mibextid", "utm_source", "utm_medium", "utm_campaign", "ref")
+            val filtered = query.split("&")
+                .filter { it.substringBefore("=").lowercase() !in blocked }
+                .joinToString("&")
+            URI(uri.scheme, uri.authority, uri.path, filtered.ifEmpty { null }, null).toString()
+        }.getOrDefault(current)
+    }
+
+    fun buildCookieFileFromWebView(targetUrl: String, workDir: File): File? {
+        return runCatching {
+            val cm = CookieManager.getInstance()
+            cm.flush()
+
+            val hosts = LinkedHashSet<String>().apply {
+                add("https://www.instagram.com/")
+                add("https://instagram.com/")
+                add("https://www.facebook.com/")
+                add("https://m.facebook.com/")
+                add("https://facebook.com/")
+                runCatching {
+                    val uri = URI(targetUrl)
+                    val host = uri.host
+                    if (!host.isNullOrBlank()) {
+                        add("${uri.scheme ?: "https"}://$host/")
+                    }
+                }
+            }
+
+            val entries = mutableListOf<String>()
+            val seen = LinkedHashSet<String>()
+
+            for (probe in hosts) {
+                val rawHeader = cm.getCookie(probe).orEmpty()
+                if (rawHeader.isBlank()) continue
+                val domain = runCatching { URI(probe).host.orEmpty() }
+                    .getOrDefault("")
+                    .removePrefix("www.")
+                    .removePrefix("m.")
+                if (domain.isBlank()) continue
+                val dotDomain = if (domain.startsWith(".")) domain else ".$domain"
+
+                rawHeader.split(";").forEach { part ->
+                    val trimmed = part.trim()
+                    val eqIdx = trimmed.indexOf('=')
+                    if (eqIdx > 0) {
+                        val name = trimmed.substring(0, eqIdx).trim()
+                        val value = trimmed.substring(eqIdx + 1).trim()
+                        if (name.isNotEmpty() && seen.add("$dotDomain|$name")) {
+                            entries.add("$dotDomain\tTRUE\t/\tTRUE\t1893456000\t$name\t$value")
+                        }
+                    }
+                }
+            }
+
+            if (entries.isEmpty()) return@runCatching null
+            File(workDir, "fgm_cookies.txt").apply {
+                writeText("# Netscape HTTP Cookie File\n" + entries.joinToString("\n"))
+            }
+        }.getOrNull()
+    }
+
+    fun getCookieHeaderForUrl(targetUrl: String): String {
+        return runCatching {
+            val cm = CookieManager.getInstance()
+            cm.flush()
+            val parts = LinkedHashSet<String>()
+            listOf(targetUrl, "https://www.instagram.com/", "https://www.facebook.com/", "https://m.facebook.com/")
+                .forEach { probe ->
+                    cm.getCookie(probe)?.split(";")?.forEach { c ->
+                        val t = c.trim()
+                        if (t.isNotEmpty()) parts.add(t)
+                    }
+                }
+            parts.joinToString("; ")
+        }.getOrDefault("")
+    }
+
+    fun extractImageUrlsFromPage(pageUrl: String, cookieHeader: String): List<String> {
+        val conn = (URL(pageUrl).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            instanceFollowRedirects = true
+            connectTimeout = 15000
+            readTimeout = 15000
+            setRequestProperty("User-Agent", MOBILE_USER_AGENT)
+            setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            setRequestProperty("Accept-Language", "it-IT,it;q=0.9,en-US;q=0.8,en;q=0.7")
+            if (cookieHeader.isNotBlank()) setRequestProperty("Cookie", cookieHeader)
+        }
+        val finalUrl = conn.url?.toString() ?: pageUrl
+        val rawText = conn.inputStream.bufferedReader().use { it.readText() }
+        conn.disconnect()
+
+        val unescaped = rawText.replace("\\/", "/").replace("\\u0026", "&").replace("&amp;", "&")
+        val baseUri = URI(finalUrl)
+        val candidates = LinkedHashSet<String>()
+
+        fun addCandidate(raw: String) {
+            val cleaned = raw.trim().trim('"', '\'', '\\', ')', ']', '}')
+            if (cleaned.isEmpty() || cleaned.startsWith("data:image")) return
+            runCatching {
+                val resolved = baseUri.resolve(cleaned).toString()
+                if (!resolved.startsWith("http")) return
+                val l = resolved.lowercase()
+                if ("rsrc.php" in l || "emoji" in l || "sprite" in l || "1x1" in l ||
+                    "s150x150" in l || "s320x320" in l || "p50x50" in l || "favicon" in l || ".svg" in l
+                ) return
+                candidates.add(resolved)
+            }
+        }
+
+        Regex("""(?:src|data-src|data-lazy-src|content)\s*=\s*["']([^"']+\.(?:jpg|jpeg|png|webp)(?:\?[^"']*)?)["']""", RegexOption.IGNORE_CASE)
+            .findAll(unescaped).forEach { addCandidate(it.groupValues[1]) }
+
+        Regex(""""(?:display_url|image_url|uri|url)"\s*:\s*"(https?://[^"]+\.(?:jpg|jpeg|png|webp)[^"]*)"""", RegexOption.IGNORE_CASE)
+            .findAll(unescaped).forEach { addCandidate(it.groupValues[1]) }
+
+        Regex("""srcset\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+            .findAll(unescaped).forEach { match ->
+                val best = match.groupValues[1].split(",").lastOrNull()?.trim()?.substringBefore(" ")
+                if (!best.isNullOrBlank()) addCandidate(best)
+            }
+
+        val metaCdn = candidates.filter { url ->
+            val l = url.lowercase()
+            "scontent" in l || "fbcdn.net" in l || "cdninstagram.com" in l
+        }
+        return (if (metaCdn.isNotEmpty()) metaCdn else candidates.toList()).take(40)
+    }
+
+    fun downloadSingleImage(imageUrl: String, workDir: File, index: Int, refererUrl: String, cookieHeader: String): File? {
+        return runCatching {
+            val conn = (URL(imageUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                instanceFollowRedirects = true
+                connectTimeout = 15000
+                readTimeout = 15000
+                setRequestProperty("User-Agent", MOBILE_USER_AGENT)
+                setRequestProperty("Referer", refererUrl)
+                if (cookieHeader.isNotBlank()) setRequestProperty("Cookie", cookieHeader)
+            }
+            if (conn.responseCode !in 200..299) {
+                conn.disconnect()
+                return@runCatching null
+            }
+            val contentType = conn.contentType?.lowercase().orEmpty()
+            if (contentType.isNotEmpty() && !contentType.startsWith("image/")) {
+                conn.disconnect()
+                return@runCatching null
+            }
+            val bytes = conn.inputStream.use { it.readBytes() }
+            conn.disconnect()
+            if (bytes.size < 15 * 1024) return@runCatching null
+
+            val ext = when {
+                "png" in contentType || imageUrl.contains(".png", true) -> "png"
+                "webp" in contentType || imageUrl.contains(".webp", true) -> "webp"
+                else -> "jpg"
+            }
+            val padded = index.toString().padStart(2, '0')
+            File(workDir, "fgm_${System.currentTimeMillis()}_$padded.$ext").apply { writeBytes(bytes) }
+        }.getOrNull()
+    }
+
+    fun parseAvailableLanguages(output: String): List<String> {
+        val langs = LinkedHashSet<String>()
+        val lineRegex = Regex("""^([a-zA-Z]{2,3}(?:-[a-zA-Z0-9]+)?)\s+""")
+        output.lines().forEach { line ->
+            val match = lineRegex.find(line.trim())
+            if (match != null) {
+                val code = match.groupValues[1]
+                if (code.lowercase() !in setOf("language", "info", "debug", "warning", "error")) {
+                    langs.add(code)
+                }
+            }
+        }
+        return langs.toList()
+    }
+
+    fun exportToPublicDownloads(context: Context, workDir: File): List<String> {
+        val saved = mutableListOf<String>()
+        val files = workDir.listFiles()?.filter {
+            it.isFile && !it.name.equals("fgm_cookies.txt", true) && it.length() > 0L
+        }.orEmpty().sortedBy { it.name }
+
+        for (file in files) {
+            val mime = when (file.extension.lowercase()) {
+                "mp4" -> "video/mp4"
+                "mkv" -> "video/x-matroska"
+                "webm" -> "video/webm"
+                "mp3" -> "audio/mpeg"
+                "m4a" -> "audio/mp4"
+                "srt" -> "application/x-subrip"
+                "jpg", "jpeg" -> "image/jpeg"
+                "png" -> "image/png"
+                "webp" -> "image/webp"
+                else -> "application/octet-stream"
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, file.name)
+                    put(MediaStore.Downloads.MIME_TYPE, mime)
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/FGMDownloader")
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                if (uri != null) {
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        file.inputStream().use { input -> input.copyTo(out) }
+                    }
+                    values.clear()
+                    values.put(MediaStore.Downloads.IS_PENDING, 0)
+                    context.contentResolver.update(uri, values, null, null)
+                    saved.add(file.name)
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "FGMDownloader").apply { mkdirs() }
+                val dest = File(dir, file.name)
+                file.copyTo(dest, overwrite = true)
+                MediaScannerConnection.scanFile(context, arrayOf(dest.absolutePath), arrayOf(mime), null)
+                saved.add(file.name)
+            }
+        }
+        return saved
+    }
+
+    fun createNotificationChannel(context: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(CHANNEL_ID, "FGMDownloader", NotificationManager.IMPORTANCE_LOW)
+            (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(channel)
+        }
+    }
+
+    fun buildNotification(context: Context, text: String, progress: Int, indeterminate: Boolean): Notification {
+        return NotificationCompat.Builder(context, CHANNEL_ID)
+            .setContentTitle("FGMDownloader")
+            .setContentText(text)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setOnlyAlertOnce(true)
+            .setOngoing(true)
+            .setProgress(100, progress, indeterminate)
+            .build()
+    }
+
+    fun updateNotification(context: Context, text: String, progress: Int, indeterminate: Boolean) {
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.notify(NOTIF_ID, buildNotification(context, text, progress, indeterminate))
+    }
+}
