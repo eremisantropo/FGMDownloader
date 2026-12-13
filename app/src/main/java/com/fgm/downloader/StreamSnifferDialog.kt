@@ -1,6 +1,7 @@
 package com.fgm.downloader
 
 import android.annotation.SuppressLint
+import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -36,11 +37,11 @@ fun StreamSnifferDialog(
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Text(
-                    text = "Sniffer Stream (.m3u8 / .mp4)",
+                    text = "Sniffer / Login Sessione",
                     style = MaterialTheme.typography.titleMedium
                 )
                 Text(
-                    text = "Avvia il video nella pagina qui sotto se non parte in automatico:",
+                    text = "Avvia il video oppure accedi a Facebook/Instagram e poi chiudi:",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -84,6 +85,8 @@ fun StreamSnifferDialog(
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
                             settings.mediaPlaybackRequiresUserGesture = false
+                            CookieManager.getInstance().setAcceptCookie(true)
+                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                             webViewClient = object : WebViewClient() {
                                 override fun shouldInterceptRequest(
                                     view: WebView?,
@@ -118,8 +121,11 @@ fun StreamSnifferDialog(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End
                 ) {
-                    TextButton(onClick = onDismiss) {
-                        Text("Chiudi")
+                    TextButton(onClick = {
+                        CookieManager.getInstance().flush()
+                        onDismiss()
+                    }) {
+                        Text("Chiudi e salva sessione")
                     }
                 }
             }
