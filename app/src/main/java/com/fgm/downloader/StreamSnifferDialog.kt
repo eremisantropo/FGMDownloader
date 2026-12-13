@@ -27,8 +27,11 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import java.io.File
 
-private const val ANDROID_CHROME_UA =
+private const val ANDROID_MOBILE_UA =
     "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
+private const val IPHONE_SAFARI_UA =
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1"
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -40,7 +43,7 @@ fun StreamSnifferDialog(
     val context = LocalContext.current
     val detectedStreams = remember { mutableStateListOf<String>() }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
-    var infoBanner by remember { mutableStateOf("Usa i tasti per aprire nel browser o importare sessione/cookies:") }
+    var infoBanner by remember { mutableStateOf("Usa Login IG / Browser X oppure Avanzate per cookie e sessione:") }
     var showAdvancedBox by remember { mutableStateOf(false) }
     var igTokenInput by remember { mutableStateOf("") }
 
@@ -81,11 +84,11 @@ fun StreamSnifferDialog(
             tonalElevation = 6.dp,
             modifier = Modifier
                 .fillMaxWidth(0.96f)
-                .fillMaxHeight(0.90f)
+                .fillMaxHeight(0.92f)
         ) {
-            Column(modifier = Modifier.padding(12.dp)) {
+            Column(modifier = Modifier.padding(10.dp)) {
                 Text(
-                    text = "Accesso Account / Sniffer v4",
+                    text = "Accesso Account / Sniffer v7",
                     style = MaterialTheme.typography.titleMedium
                 )
                 Text(
@@ -101,11 +104,18 @@ fun StreamSnifferDialog(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     OutlinedButton(
-                        onClick = { openExternalBrowser("https://www.instagram.com/accounts/login/") },
+                        onClick = {
+                            showAdvancedBox = false
+                            webViewRef?.apply {
+                                stopLoading()
+                                settings.userAgentString = IPHONE_SAFARI_UA
+                                loadUrl("https://www.instagram.com/accounts/login/")
+                            }
+                        },
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
                     ) {
-                        Text("Browser IG", style = MaterialTheme.typography.labelSmall)
+                        Text("Login IG", style = MaterialTheme.typography.labelSmall)
                     }
                     OutlinedButton(
                         onClick = { openExternalBrowser("https://x.com/i/flow/login") },
@@ -133,18 +143,28 @@ fun StreamSnifferDialog(
                     ) {
                         Column(modifier = Modifier.padding(8.dp)) {
                             Text(
-                                text = "Importa cookies.txt oppure incolla un sessionid:",
+                                text = "Incolla sessionid o cookies.txt oppure importa il file:",
                                 style = MaterialTheme.typography.bodySmall
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             OutlinedTextField(
                                 value = igTokenInput,
                                 onValueChange = { igTokenInput = it },
-                                singleLine = true,
-                                placeholder = { Text("Incolla sessionid o cookies.txt") },
-                                modifier = Modifier.fillMaxWidth()
+                                singleLine = false,
+                                minLines = 2,
+                                maxLines = 4,
+                                textStyle = MaterialTheme.typography.bodySmall,
+                                placeholder = {
+                                    Text(
+                                        "Incolla qui sessionid o contenuto cookies.txt...",
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 64.dp, max = 110.dp)
                             )
-                            Spacer(modifier = Modifier.height(4.dp))
+                            Spacer(modifier = Modifier.height(6.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -164,13 +184,15 @@ fun StreamSnifferDialog(
                                             showAdvancedBox = false
                                         }
                                     },
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier.weight(1f),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                                 ) {
                                     Text("Salva Token", style = MaterialTheme.typography.labelSmall)
                                 }
                                 OutlinedButton(
                                     onClick = { cookieFilePicker.launch("text/*") },
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier.weight(1f),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                                 ) {
                                     Text("File Cookies.txt", style = MaterialTheme.typography.labelSmall)
                                 }
@@ -219,11 +241,18 @@ fun StreamSnifferDialog(
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
                             settings.databaseEnabled = true
-                            settings.useWideViewPort = false
-                            settings.loadWithOverviewMode = false
+                            settings.useWideViewPort = true
+                            settings.loadWithOverviewMode = true
+                            settings.setSupportZoom(true)
+                            settings.builtInZoomControls = true
+                            settings.displayZoomControls = false
                             settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                             settings.mediaPlaybackRequiresUserGesture = false
-                            settings.userAgentString = ANDROID_CHROME_UA
+                            settings.userAgentString = if (pageUrl.contains("instagram.com", ignoreCase = true)) {
+                                IPHONE_SAFARI_UA
+                            } else {
+                                ANDROID_MOBILE_UA
+                            }
 
                             CookieManager.getInstance().setAcceptCookie(true)
                             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
@@ -235,10 +264,29 @@ fun StreamSnifferDialog(
                                     request: WebResourceRequest?
                                 ): Boolean {
                                     val target = request?.url?.toString().orEmpty()
-                                    if (!target.startsWith("http://") && !target.startsWith("https://")) {
+                                    val lowerTarget = target.lowercase()
+                                    if (!lowerTarget.startsWith("http://") && !lowerTarget.startsWith("https://")) {
                                         return true
                                     }
+                                    if (lowerTarget.contains("instagram.com")) {
+                                        view?.settings?.userAgentString = IPHONE_SAFARI_UA
+                                    }
                                     return false
+                                }
+
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    super.onPageFinished(view, url)
+                                    val fitFormJs = """
+                                        (function() {
+                                            if (!document.getElementById('fgm-x-form-fit')) {
+                                                var st = document.createElement('style');
+                                                st.id = 'fgm-x-form-fit';
+                                                st.innerHTML = 'html, body { max-width: 100vw !important; overflow-x: hidden !important; } input, textarea, [contenteditable="true"] { max-width: 100% !important; box-sizing: border-box !important; font-size: 16px !important; }';
+                                                document.head.appendChild(st);
+                                            }
+                                        })();
+                                    """.trimIndent()
+                                    view?.evaluateJavascript(fitFormJs, null)
                                 }
 
                                 override fun shouldInterceptRequest(
@@ -271,7 +319,7 @@ fun StreamSnifferDialog(
                         .fillMaxWidth()
                 )
 
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(6.dp))
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
