@@ -298,22 +298,12 @@ class DownloadForegroundService : Service() {
                 progress = 0f,
                 statusText = "Ricerca immagini..."
             )
-            appendLog("=== ESTRAZIONE IMMAGINI (SOLO INSTAGRAM) ===")
+            appendLog("=== ESTRAZIONE IMMAGINI ===")
             appendLog("URL: $rawUrl")
 
             val workDir = File(cacheDir, "fgm_img_" + System.currentTimeMillis()).apply { mkdirs() }
 
             try {
-                if (!isInstagramUrl(rawUrl)) {
-                    appendLog("[AVVISO] Estrazione foto abilitata solo per link Instagram.")
-                    _uiState.value = _uiState.value.copy(
-                        isRunning = false,
-                        progress = 0f,
-                        statusText = "Solo Instagram per foto"
-                    )
-                    return@launch
-                }
-
                 val cookieHeader = getCookieHeaderForUrl(rawUrl)
                 if (cookieHeader.isNotBlank()) {
                     appendLog("[SESSIONE] Header Cookie applicato alla richiesta immagini.")
@@ -358,7 +348,7 @@ class DownloadForegroundService : Service() {
                 )
                 if (savedCount == 0) {
                     appendLog(
-                        "[AVVISO] Nessuna immagine scaricabile trovata (su Instagram il server può bloccare l'accesso senza sessione o caricare i media via JS)."
+                        "[AVVISO] Nessuna immagine scaricabile trovata (su pagine dinamiche/Instagram il server può bloccare l'accesso senza sessione o caricare i media via JS)."
                     )
                 }
             } catch (e: Exception) {
@@ -373,14 +363,6 @@ class DownloadForegroundService : Service() {
                 stopSelf()
             }
         }
-    }
-
-    private fun isInstagramUrl(rawUrl: String): Boolean {
-        val host = runCatching { URI(rawUrl).host.orEmpty().lowercase() }.getOrDefault("")
-        return host == "instagram.com" ||
-            host.endsWith(".instagram.com") ||
-            host == "instagr.am" ||
-            host.endsWith(".instagr.am")
     }
 
     private fun buildCookieFileFromWebView(targetUrl: String, workDir: File): File? {
@@ -511,12 +493,4 @@ class DownloadForegroundService : Service() {
         }
 
         val attrRegex = Regex(
-            """(?:src|data-src|data-lazy-src|href|content)\s*=\s*["']([^"']+\.(?:jpg|jpeg|png|webp)(?:\?[^"']*)?)["']""",
-            RegexOption.IGNORE_CASE
-        )
-        attrRegex.findAll(unescaped).forEach { match ->
-            addCandidate(match.groupValues[1])
-        }
-
-        val jsonUrlRegex = Regex(
-            """https?://[^\s"'<>\\]+?\.(?:jpg|jpeg|
+            """(?:src|data-src|data-lazy-src|href|content
