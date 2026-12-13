@@ -1,5 +1,6 @@
 package com.fgm.downloader
 
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
@@ -14,9 +15,14 @@ import android.provider.MediaStore
 import androidx.core.app.NotificationCompat
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
-import kotlinx.coroutines.*
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import java.io.File
 
 data class DownloadUiState(
@@ -80,7 +86,7 @@ class DownloadForegroundService : Service() {
             ACTION_SCAN_SUBS -> {
                 val url = intent.getStringExtra(EXTRA_URL)?.trim().orEmpty()
                 if (url.isNotEmpty()) {
-                    startForeground(NOTIF_ID, buildNotification("Rilevamento sottotitoli..."))
+                    startForeground(NOTIF_ID, buildNotification("Rilevamento sottotitoli...", 0, indeterminate = true))
                     runScanSubs(url)
                 }
             }
@@ -90,12 +96,17 @@ class DownloadForegroundService : Service() {
                 val subLang = intent.getStringExtra(EXTRA_SUB_LANG) ?: "NESSUNO"
                 val embedSubs = intent.getBooleanExtra(EXTRA_EMBED_SUBS, true)
                 if (url.isNotEmpty()) {
-                    startForeground(NOTIF_ID, buildNotification("Download in corso..."))
+                    startForeground(NOTIF_ID, buildNotification("Download in corso...", 0, indeterminate = true))
                     runDownload(url, subLang, embedSubs)
                 }
             }
         }
         return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        serviceScope.cancel()
     }
 
     private fun runScanSubs(rawUrl: String) {
@@ -120,7 +131,7 @@ class DownloadForegroundService : Service() {
                     if (line.isNotBlank()) appendLog(line)
                 }
 
-                val output = response.out + "\n" + response.err
+                val output = (response.out ?: "") + "\n" + (response.err ?: "")
                 val foundLangs = parseAvailableLanguages(output)
                 val finalOptions = (listOf("NESSUNO") + foundLangs).distinct()
 
@@ -152,7 +163,7 @@ class DownloadForegroundService : Service() {
                 statusText = "Avvio download..."
             )
             appendLog("=== AVVIO DOWNLOAD v13 ===")
-            appendLog("URL: $rawUrl | Sub: $subLang \vert{} Incorpora:$embedSubs")
+            appendLog("URL: $rawUrl | Sub: $subLang | Incorpora: $embedSubs")
 
             val workDir = File(cacheDir, "fgm_work_${System.currentTimeMillis()}").apply { mkdirs() }
 
@@ -179,13 +190,14 @@ class DownloadForegroundService : Service() {
 
                 YoutubeDL.getInstance().execute(request, PROCESS_ID) { progress, etaInSeconds, line ->
                     if (progress >= 0f) {
-                        val normalized = (progress / 100f).coerceIn(0f, 1f)
-                        val status = "Scaricamento: ${progress.toInt()}\% (ETA:${etaInSeconds}s)"
+                        val pct = progress.toInt().coerceIn(0, 100)
+                        val normalized = pct / 100f
+                        val status = "Scaricamento: $pct% (ETA: ${etaInSeconds}s)"
                         _uiState.value = _uiState.value.copy(
                             progress = normalized,
                             statusText = status
                         )
-                        updateNotification(status, progress.toInt())
+                        updateNotification(status, pct, indeterminate = false)
                     }
                     if (line.isNotBlank()) {
                         appendLog(line)
@@ -245,4 +257,75 @@ class DownloadForegroundService : Service() {
         val savedNames = mutableListOf<String>()
         val files = sourceDir.listFiles()?.filter { it.isFile } ?: return emptyList()
 
-        for (file in files
+        for (file in files) {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val values = ContentValues().apply {
+                        put(MediaStore.Downloads.DISPLAY_NAME, file.name)
+                        put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/FGMDownloader")
+                        put(MediaStore.Downloads.IS_PENDING, 1)
+                    }
+                    val resolver = applicationContext.contentResolver
+                    val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    if (uri != null) {
+                        resolver.openOutputStream(uri)?.use { out ->
+                            file.inputStream().use { input -> input.copyTo(out) }
+                        }
+                        values.clear()
+                        values.put(MediaStore.Downloads.IS_PENDING, 0)
+                        resolver.update(uri, values, null, null)
+                        savedNames.add(file.name)
+                    }
+                } else {
+                    @Suppress("DEPRECATION")
+                    val targetDir = File(
+                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                        "FGMDownloader"
+                    ).apply { mkdirs() }
+                    val targetFile = File(targetDir, file.name)
+                    file.copyTo(targetFile, overwrite = true)
+                    MediaScannerConnection.scanFile(
+                        applicationContext,
+                        arrayOf(targetFile.absolutePath),
+                        null,
+                        null
+                    )
+                    savedNames.add(file.name)
+                }
+            } catch (e: Exception) {
+                appendLog("[ERRORE SALVATAGGIO ${file.name}] ${e.message}")
+            }
+        }
+        return savedNames
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "FGMDownloader",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Stato dei download e rilevamento sottotitoli"
+            }
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            manager.createNotificationChannel(channel)
+        }
+    }
+
+    private fun buildNotification(text: String, progress: Int = 0, indeterminate: Boolean = false): Notification {
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("FGMDownloader")
+            .setContentText(text)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setProgress(100, progress.coerceIn(0, 100), indeterminate)
+            .build()
+    }
+
+    private fun updateNotification(text: String, progress: Int, indeterminate: Boolean = false) {
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.notify(NOTIF_ID, buildNotification(text, progress, indeterminate))
+    }
+}
