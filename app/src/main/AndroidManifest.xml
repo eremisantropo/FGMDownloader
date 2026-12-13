@@ -14,8 +14,9 @@
         android:name=".FGMApp"
         android:allowBackup="true"
         android:extractNativeLibs="true"
-        android:icon="@android:drawable/stat_sys_download"
+        android:icon="@mipmap/ic_fgm_launcher"
         android:label="FGMDownloader"
+        android:roundIcon="@mipmap/ic_fgm_launcher"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.NoActionBar"
         android:usesCleartextTraffic="true">
