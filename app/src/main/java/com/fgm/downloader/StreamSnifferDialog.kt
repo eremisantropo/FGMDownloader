@@ -1,12 +1,16 @@
 package com.fgm.downloader
 
 import android.annotation.SuppressLint
+import android.net.Uri
 import android.webkit.CookieManager
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -14,13 +18,15 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
+import java.io.File
 
-private const val CHROME_ANDROID_UA =
-    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+private const val DESKTOP_CHROME_UA =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -29,8 +35,27 @@ fun StreamSnifferDialog(
     onStreamSelected: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     val detectedStreams = remember { mutableStateListOf<String>() }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var infoBanner by remember { mutableStateOf("Usa i tasti rapidi per accedere oppure avvia il video nella pagina:") }
+
+    val cookieFilePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            runCatching {
+                val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
+                if (text.isNotBlank()) {
+                    File(context.filesDir, "manual_cookies.txt").writeText(text)
+                    infoBanner = "File cookies.txt importato con successo! Premi Salva e Chiudi."
+                    DownloadForegroundService.appendLog("[SESSIONE] File manual_cookies.txt importato correttamente.")
+                }
+            }.onFailure {
+                infoBanner = "Errore lettura file: ${it.message}"
+            }
+        }
+    }
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -38,15 +63,15 @@ fun StreamSnifferDialog(
             tonalElevation = 6.dp,
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.88f)
+                .fillMaxHeight(0.90f)
         ) {
-            Column(modifier = Modifier.padding(14.dp)) {
+            Column(modifier = Modifier.padding(12.dp)) {
                 Text(
                     text = "Browser Sessione / Sniffer",
                     style = MaterialTheme.typography.titleMedium
                 )
                 Text(
-                    text = "Se un link chiede l'accesso, usa i tasti rapidi qui sotto per fare login una sola volta, poi premi 'Salva e Chiudi':",
+                    text = infoBanner,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -55,21 +80,34 @@ fun StreamSnifferDialog(
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     OutlinedButton(
-                        onClick = { webViewRef?.loadUrl("https://www.instagram.com/accounts/login/") },
+                        onClick = {
+                            webViewRef?.settings?.userAgentString = DESKTOP_CHROME_UA
+                            webViewRef?.loadUrl("https://www.instagram.com/accounts/login/")
+                        },
                         modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
                     ) {
-                        Text("Login Instagram", style = MaterialTheme.typography.labelSmall)
+                        Text("Login IG", style = MaterialTheme.typography.labelSmall)
                     }
                     OutlinedButton(
-                        onClick = { webViewRef?.loadUrl("https://m.facebook.com/login.php") },
+                        onClick = {
+                            webViewRef?.settings?.userAgentString = DESKTOP_CHROME_UA
+                            webViewRef?.loadUrl("https://www.facebook.com/login/")
+                        },
                         modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
                     ) {
-                        Text("Login Facebook", style = MaterialTheme.typography.labelSmall)
+                        Text("Login FB", style = MaterialTheme.typography.labelSmall)
+                    }
+                    OutlinedButton(
+                        onClick = { cookieFilePicker.launch("text/*") },
+                        modifier = Modifier.weight(1.1f),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+                    ) {
+                        Text("Cookies.txt", style = MaterialTheme.typography.labelSmall)
                     }
                 }
 
@@ -77,14 +115,14 @@ fun StreamSnifferDialog(
 
                 if (detectedStreams.isNotEmpty()) {
                     Text(
-                        text = "Flussi intercettati (${detectedStreams.size}) — tocca per usare:",
+                        text = "Flussi intercettati (${detectedStreams.size}) — tocca per scaricare:",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary
                     )
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 130.dp)
+                            .heightIn(max = 120.dp)
                     ) {
                         items(detectedStreams) { streamUrl ->
                             Card(
@@ -107,27 +145,30 @@ fun StreamSnifferDialog(
                 }
 
                 AndroidView(
-                    factory = { context ->
-                        WebView(context).apply {
+                    factory = { ctx ->
+                        WebView(ctx).apply {
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
                             settings.databaseEnabled = true
                             settings.useWideViewPort = true
                             settings.loadWithOverviewMode = true
+                            settings.setSupportZoom(true)
+                            settings.builtInZoomControls = true
+                            settings.displayZoomControls = false
                             settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                             settings.mediaPlaybackRequiresUserGesture = false
-                            settings.userAgentString = CHROME_ANDROID_UA
+                            settings.userAgentString = DESKTOP_CHROME_UA
 
                             CookieManager.getInstance().setAcceptCookie(true)
                             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
 
+                            webChromeClient = WebChromeClient()
                             webViewClient = object : WebViewClient() {
                                 override fun shouldOverrideUrlLoading(
                                     view: WebView?,
                                     request: WebResourceRequest?
                                 ): Boolean {
                                     val target = request?.url?.toString().orEmpty()
-                                    // Blocca i tentativi di aprire l'app nativa (es. instagram:// o fb://)
                                     if (!target.startsWith("http://") && !target.startsWith("https://")) {
                                         return true
                                     }
