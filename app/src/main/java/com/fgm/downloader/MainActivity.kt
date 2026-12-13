@@ -136,7 +136,7 @@ fun FGMDownloaderScreen(initialUrl: String) {
         if (!FGMApp.isEngineReady) {
             DownloadForegroundService.appendLog("[ERRORE MOTORE] ${FGMApp.initError}")
         } else {
-            DownloadForegroundService.appendLog("FGMDownloader v14 Android pronto. Destinazione: Download/FGMDownloader")
+            DownloadForegroundService.appendLog("FGMDownloader v15 Android pronto. Destinazione: Download/FGMDownloader")
             triggerYtDlpUpdate(
                 scope = scope,
                 context = context,
@@ -168,7 +168,7 @@ fun FGMDownloaderScreen(initialUrl: String) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("FGMDownloader v14") },
+                title = { Text("FGMDownloader v15") },
                 actions = {
                     IconButton(
                         enabled = !isUpdatingEngine && !uiState.isRunning,
@@ -335,7 +335,7 @@ fun FGMDownloaderScreen(initialUrl: String) {
                 ) {
                     Icon(Icons.Default.Collections, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Analizza foto")
+                    Text("Analizza contenuto")
                 }
 
                 if (uiState.isRunning) {
@@ -416,25 +416,25 @@ fun FGMDownloaderScreen(initialUrl: String) {
 private fun PhotoSelectionDialog(page: String, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var urls by remember(page) { mutableStateOf<List<String>>(emptyList()) }
-    var selected by remember(page) { mutableStateOf<Set<String>>(emptySet()) }
+    var urls by remember(page) { mutableStateOf<List<DownloadServiceHelpers.PostMedia>>(emptyList()) }
+    var selected by remember(page) { mutableStateOf<Set<DownloadServiceHelpers.PostMedia>>(emptySet()) }
     var loading by remember(page) { mutableStateOf(true) }
     var saving by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     LaunchedEffect(page) {
         try {
             urls = withContext(Dispatchers.IO) {
-                DownloadServiceHelpers.extractImageUrlsFromPage(page, "")
+                DownloadServiceHelpers.analyzePostMedia(page)
             }
             selected = urls.toSet()
-            if (urls.isEmpty()) message = "Nessuna foto rilevata nel post."
+            if (urls.isEmpty()) message = "Nessun contenuto rilevato nel post."
         } catch (e: Exception) {
             message = "Analisi non riuscita: " + (e.message ?: "errore")
         } finally { loading = false }
     }
     AlertDialog(
         onDismissRequest = { if (!saving) onDismiss() },
-        title = { Text("Fotografie del post") },
+        title = { Text("Contenuti del post") },
         text = {
             Column {
                 if (loading || saving) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -449,8 +449,8 @@ private fun PhotoSelectionDialog(page: String, onDismiss: () -> Unit) {
                                 Checkbox(checked = url in selected, enabled = !saving, onCheckedChange = {
                                     selected = if (it) selected + url else selected - url
                                 })
-                                PhotoThumbnail(url, page)
-                                Text("Foto ${urls.indexOf(url) + 1}", Modifier.padding(8.dp))
+                                PhotoThumbnail(url.preview, page)
+                                Text((if (url.isVideo) "Video " else "Foto ") + (urls.indexOf(url) + 1), Modifier.padding(8.dp))
                             }
                         }
                     }
@@ -467,12 +467,13 @@ private fun PhotoSelectionDialog(page: String, onDismiss: () -> Unit) {
                             val dir = java.io.File(context.cacheDir, "fgm_selected_" + System.nanoTime()).apply { mkdirs() }
                             try {
                                 chosen.forEachIndexed { index, url ->
-                                    DownloadServiceHelpers.downloadSingleImage(url, dir, index + 1, page, "")
+                                    if (url.isVideo) DownloadServiceHelpers.downloadPostVideo(url.url, dir, index + 1, page)
+                                    else DownloadServiceHelpers.downloadSingleImage(url.url, dir, index + 1, page, "")
                                 }
                                 DownloadServiceHelpers.exportToPublicDownloads(context, dir).size
                             } finally { dir.deleteRecursively() }
                         }
-                        message = "Salvate $count di ${chosen.size} foto in Download/FGMDownloader"
+                        message = "Salvate $count di ${chosen.size} file in Download/FGMDownloader"
                         DownloadForegroundService.appendLog(message)
                     } catch (e: Exception) {
                         message = "Errore salvataggio: " + (e.message ?: "errore")
