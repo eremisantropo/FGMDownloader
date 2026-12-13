@@ -28,6 +28,9 @@ import java.io.File
 private const val DESKTOP_CHROME_UA =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
+private const val LINUX_CHROME_UA =
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun StreamSnifferDialog(
@@ -84,8 +87,11 @@ fun StreamSnifferDialog(
                 ) {
                     OutlinedButton(
                         onClick = {
-                            webViewRef?.settings?.userAgentString = DESKTOP_CHROME_UA
-                            webViewRef?.loadUrl("https://www.instagram.com/accounts/login/")
+                            webViewRef?.apply {
+                                stopLoading()
+                                settings.userAgentString = LINUX_CHROME_UA
+                                loadUrl("https://www.instagram.com/accounts/login/?force_classic_login")
+                            }
                         },
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
@@ -94,8 +100,11 @@ fun StreamSnifferDialog(
                     }
                     OutlinedButton(
                         onClick = {
-                            webViewRef?.settings?.userAgentString = DESKTOP_CHROME_UA
-                            webViewRef?.loadUrl("https://www.facebook.com/login/")
+                            webViewRef?.apply {
+                                stopLoading()
+                                settings.userAgentString = DESKTOP_CHROME_UA
+                                loadUrl("https://www.facebook.com/login/")
+                            }
                         },
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
@@ -150,14 +159,14 @@ fun StreamSnifferDialog(
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
                             settings.databaseEnabled = true
-                            settings.useWideViewPort = true
-                            settings.loadWithOverviewMode = true
+                            settings.useWideViewPort = false
+                            settings.loadWithOverviewMode = false
                             settings.setSupportZoom(true)
                             settings.builtInZoomControls = true
                             settings.displayZoomControls = false
                             settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                             settings.mediaPlaybackRequiresUserGesture = false
-                            settings.userAgentString = DESKTOP_CHROME_UA
+                            settings.userAgentString = LINUX_CHROME_UA
 
                             CookieManager.getInstance().setAcceptCookie(true)
                             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
@@ -173,6 +182,28 @@ fun StreamSnifferDialog(
                                         return true
                                     }
                                     return false
+                                }
+
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    super.onPageFinished(view, url)
+                                    // Rimuove l'overlay scuro "Apri Instagram / esperienza tablet" che blocca i campi di login
+                                    val cleanupJs = """
+                                        (function() {
+                                            setInterval(function() {
+                                                document.querySelectorAll('div[role="dialog"], div[style*="fixed"]').forEach(function(el) {
+                                                    var txt = (el.innerText || '').toLowerCase();
+                                                    if (txt.includes('apri instagram') || txt.includes('open instagram') || txt.includes('esperienza completa')) {
+                                                        el.remove();
+                                                    }
+                                                });
+                                                if (document.body) {
+                                                    document.body.style.overflow = 'auto';
+                                                    document.body.style.pointerEvents = 'auto';
+                                                }
+                                            }, 400);
+                                        })();
+                                    """.trimIndent()
+                                    view?.evaluateJavascript(cleanupJs, null)
                                 }
 
                                 override fun shouldInterceptRequest(
@@ -195,7 +226,11 @@ fun StreamSnifferDialog(
                                 }
                             }
                             webViewRef = this
-                            loadUrl(pageUrl)
+                            if (pageUrl.contains("instagram.com", ignoreCase = true)) {
+                                loadUrl("https://www.instagram.com/accounts/login/?force_classic_login")
+                            } else {
+                                loadUrl(pageUrl)
+                            }
                         }
                     },
                     modifier = Modifier
