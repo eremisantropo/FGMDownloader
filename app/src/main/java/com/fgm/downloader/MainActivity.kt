@@ -34,6 +34,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+private fun cleanUrl(raw: String): String {
+    val trimmed = raw.trim()
+    val extracted = Regex("""https?://\S+""").find(trimmed)?.value ?: trimmed
+    return extracted.trimEnd('.', ',', ';', ')', ']')
+}
+
 class MainActivity : ComponentActivity() {
 
     private var sharedUrlState = mutableStateOf("")
@@ -62,9 +68,7 @@ class MainActivity : ComponentActivity() {
     private fun extractSharedUrl(intent: Intent?) {
         if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
             val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return
-            val urlRegex = Regex("""https?://\S+""")
-            val extracted = urlRegex.find(sharedText)?.value ?: sharedText.trim()
-            sharedUrlState.value = extracted
+            sharedUrlState.value = cleanUrl(sharedText)
         }
     }
 }
@@ -100,7 +104,7 @@ fun FGMDownloaderScreen(initialUrl: String) {
         if (!FGMApp.isEngineReady) {
             DownloadForegroundService.appendLog("[ERRORE MOTORE] ${FGMApp.initError}")
         } else {
-            DownloadForegroundService.appendLog("FGMDownloader v13 Android pronto. Destinazione: Download/FGMDownloader")
+            DownloadForegroundService.appendLog("FGMDownloader v14 Android pronto. Destinazione: Download/FGMDownloader")
         }
     }
 
@@ -112,7 +116,7 @@ fun FGMDownloaderScreen(initialUrl: String) {
 
     if (showSnifferDialog && urlText.isNotBlank()) {
         StreamSnifferDialog(
-            pageUrl = urlText.trim(),
+            pageUrl = cleanUrl(urlText),
             onStreamSelected = { interceptedUrl ->
                 urlText = interceptedUrl
                 showSnifferDialog = false
@@ -125,7 +129,7 @@ fun FGMDownloaderScreen(initialUrl: String) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("FGMDownloader v13") },
+                title = { Text("FGMDownloader v14") },
                 actions = {
                     IconButton(
                         enabled = !isUpdatingEngine && !uiState.isRunning,
@@ -164,7 +168,7 @@ fun FGMDownloaderScreen(initialUrl: String) {
             OutlinedTextField(
                 value = urlText,
                 onValueChange = { urlText = it },
-                label = { Text("Link video o pagina articolo") },
+                label = { Text("Link video, carosello o pagina") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
                 trailingIcon = {
@@ -178,7 +182,7 @@ fun FGMDownloaderScreen(initialUrl: String) {
                             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                             val clipText = clipboard.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
                             if (!clipText.isNullOrBlank()) {
-                                urlText = clipText.trim()
+                                urlText = cleanUrl(clipText)
                             }
                         }) {
                             Icon(Icons.Default.ContentPaste, contentDescription = "Incolla")
@@ -195,9 +199,11 @@ fun FGMDownloaderScreen(initialUrl: String) {
                 OutlinedButton(
                     enabled = urlText.isNotBlank() && !uiState.isRunning,
                     onClick = {
+                        val cleaned = cleanUrl(urlText)
+                        urlText = cleaned
                         val intent = Intent(context, DownloadForegroundService::class.java).apply {
                             action = DownloadForegroundService.ACTION_SCAN_SUBS
-                            putExtra(DownloadForegroundService.EXTRA_URL, urlText)
+                            putExtra(DownloadForegroundService.EXTRA_URL, cleaned)
                         }
                         ContextCompat.startForegroundService(context, intent)
                     },
@@ -254,7 +260,10 @@ fun FGMDownloaderScreen(initialUrl: String) {
 
                 TextButton(
                     enabled = urlText.isNotBlank() && !uiState.isRunning,
-                    onClick = { showSnifferDialog = true }
+                    onClick = {
+                        urlText = cleanUrl(urlText)
+                        showSnifferDialog = true
+                    }
                 ) {
                     Icon(Icons.Default.Language, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
@@ -269,9 +278,11 @@ fun FGMDownloaderScreen(initialUrl: String) {
                 Button(
                     enabled = urlText.isNotBlank() && !uiState.isRunning,
                     onClick = {
+                        val cleaned = cleanUrl(urlText)
+                        urlText = cleaned
                         val intent = Intent(context, DownloadForegroundService::class.java).apply {
                             action = DownloadForegroundService.ACTION_START_DOWNLOAD
-                            putExtra(DownloadForegroundService.EXTRA_URL, urlText)
+                            putExtra(DownloadForegroundService.EXTRA_URL, cleaned)
                             putExtra(DownloadForegroundService.EXTRA_SUB_LANG, selectedSubLang)
                             putExtra(DownloadForegroundService.EXTRA_EMBED_SUBS, embedSubs)
                         }
@@ -282,6 +293,23 @@ fun FGMDownloaderScreen(initialUrl: String) {
                     Icon(Icons.Default.Download, contentDescription = null)
                     Spacer(Modifier.width(6.dp))
                     Text("Scarica Video")
+                }
+
+                OutlinedButton(
+                    enabled = urlText.isNotBlank() && !uiState.isRunning,
+                    onClick = {
+                        val cleaned = cleanUrl(urlText)
+                        urlText = cleaned
+                        val intent = Intent(context, DownloadForegroundService::class.java).apply {
+                            action = DownloadForegroundService.ACTION_DOWNLOAD_IMAGES
+                            putExtra(DownloadForegroundService.EXTRA_URL, cleaned)
+                        }
+                        ContextCompat.startForegroundService(context, intent)
+                    }
+                ) {
+                    Icon(Icons.Default.Collections, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Immagini")
                 }
 
                 if (uiState.isRunning) {
