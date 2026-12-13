@@ -194,13 +194,13 @@ class DownloadForegroundService : Service() {
                 statusText = "Avvio download..."
             )
             appendLog("=== AVVIO DOWNLOAD v14 ===")
-            appendLog("URL: $rawUrl | Sub: $subLang \vert{} Incorpora:$embedSubs")
+            appendLog("URL: $rawUrl | Sub: $subLang | Incorpora: $embedSubs")
 
-            val workDir = File(cacheDir, "fgm_work_${System.currentTimeMillis()}").apply { mkdirs() }
+            val workDir = File(cacheDir, "fgm_work_" + System.currentTimeMillis()).apply { mkdirs() }
 
             try {
                 val request = YoutubeDLRequest(rawUrl).apply {
-                    addOption("-o", "${workDir.absolutePath}/%(title).80s.%(ext)s")
+                    addOption("-o", workDir.absolutePath + "/%(title).80s.%(ext)s")
                     addOption("-f", "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/best")
                     addOption("--merge-output-format", "mp4")
                     addOption("--no-playlist")
@@ -223,7 +223,7 @@ class DownloadForegroundService : Service() {
                     if (progress >= 0f) {
                         val pct = progress.toInt().coerceIn(0, 100)
                         val normalized = pct / 100f
-                        val status = "Scaricamento: $pct\% (ETA:${etaInSeconds}s)"
+                        val status = "Scaricamento: $pct% (ETA: ${etaInSeconds}s)"
                         _uiState.value = _uiState.value.copy(
                             progress = normalized,
                             statusText = status
@@ -277,7 +277,7 @@ class DownloadForegroundService : Service() {
             appendLog("=== ESTRAZIONE IMMAGINI ===")
             appendLog("URL: $rawUrl")
 
-            val workDir = File(cacheDir, "fgm_img_${System.currentTimeMillis()}").apply { mkdirs() }
+            val workDir = File(cacheDir, "fgm_img_" + System.currentTimeMillis()).apply { mkdirs() }
 
             try {
                 val imageUrls = extractImageUrlsFromPage(rawUrl)
@@ -285,5 +285,217 @@ class DownloadForegroundService : Service() {
 
                 var savedCount = 0
                 imageUrls.forEachIndexed { index, imgUrl ->
-                    val pct = (((index + 1).toFloat() / imageUrls.size.coerceAtLeast(1)) * 100f).toInt()
-                    _uiState.value = _uiState.value
+                    val total = imageUrls.size.coerceAtLeast(1)
+                    val pct = (((index + 1).toFloat() / total) * 100f).toInt()
+                    _uiState.value = _uiState.value.copy(
+                        progress = pct / 100f,
+                        statusText = "Salvataggio immagine ${index + 1}/${imageUrls.size}"
+                    )
+                    updateNotification(
+                        "Immagine ${index + 1}/${imageUrls.size}",
+                        pct,
+                        indeterminate = false
+                    )
+
+                    val downloaded = downloadSingleImage(imgUrl, workDir, index + 1)
+                    if (downloaded != null) {
+                        savedCount++
+                    }
+                }
+
+                val exported = exportToPublicDownloads(workDir)
+                exported.forEach { name ->
+                    appendLog("[SALVATO] Download/FGMDownloader/$name")
+                }
+
+                _uiState.value = _uiState.value.copy(
+                    isRunning = false,
+                    progress = if (exported.isNotEmpty()) 1f else 0f,
+                    statusText = if (exported.isNotEmpty()) {
+                        "Salvati ${exported.size} file"
+                    } else {
+                        "Nessuna immagine salvata"
+                    }
+                )
+                if (savedCount == 0) {
+                    appendLog(
+                        "[AVVISO] Nessuna immagine scaricabile trovata (il sito potrebbe richiedere login o caricare immagini via script)."
+                    )
+                }
+            } catch (e: Exception) {
+                appendLog("[ERRORE IMMAGINI] ${e.message}")
+                _uiState.value = _uiState.value.copy(
+                    isRunning = false,
+                    statusText = "Errore immagini"
+                )
+            } finally {
+                workDir.deleteRecursively()
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
+        }
+    }
+
+    private fun extractImageUrlsFromPage(pageUrl: String): List<String> {
+        val conn = (URL(pageUrl).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 15000
+            readTimeout = 15000
+            setRequestProperty(
+                "User-Agent",
+                "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/124.0 Mobile Safari/537.36"
+            )
+        }
+        val html = conn.inputStream.bufferedReader().use { it.readText() }
+        conn.disconnect()
+
+        val baseUri = URI(pageUrl)
+        val candidates = LinkedHashSet<String>()
+
+        val pattern = "(?:src|data-src|href)\\s*=\\s*[\"']([^\"']+\\.(?:jpg|jpeg|png|webp)(?:\\?[^\"']*)?)[\"']"
+        val srcRegex = Regex(pattern, RegexOption.IGNORE_CASE)
+        srcRegex.findAll(html).forEach { match ->
+            val raw = match.groupValues[1].replace("&amp;", "&")
+            runCatching {
+                val resolved = baseUri.resolve(raw).toString()
+                if (resolved.startsWith("http://") || resolved.startsWith("https://")) {
+                    candidates.add(resolved)
+                }
+            }
+        }
+        return candidates.toList()
+    }
+
+    private fun downloadSingleImage(imgUrl: String, outDir: File, idx: Int): File? {
+        return runCatching {
+            val conn = (URL(imgUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 15000
+                readTimeout = 15000
+                setRequestProperty(
+                    "User-Agent",
+                    "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/124.0 Mobile Safari/537.36"
+                )
+            }
+            val contentType = conn.contentType.orEmpty().lowercase()
+            val ext = when {
+                "png" in contentType || imgUrl.lowercase().contains(".png") -> "png"
+                "webp" in contentType || imgUrl.lowercase().contains(".webp") -> "webp"
+                else -> "jpg"
+            }
+            val target = File(outDir, "fgm_img_" + System.currentTimeMillis() + "_" + idx + "." + ext)
+            conn.inputStream.use { input ->
+                target.outputStream().use { out -> input.copyTo(out) }
+            }
+            conn.disconnect()
+            if (target.length() < 1024L) {
+                target.delete()
+                null
+            } else {
+                target
+            }
+        }.getOrNull()
+    }
+
+    private fun parseAvailableLanguages(output: String): List<String> {
+        val defaultPriority = listOf("it", "en", "es", "fr", "de", "ar")
+        val found = mutableSetOf<String>()
+        val regex = Regex("^([a-zA-Z]{2,3}(?:-[a-zA-Z0-9]+)?)\\s+")
+        output.lines().forEach { line ->
+            val trimmed = line.trim()
+            val match = regex.find(trimmed)
+            if (match != null) {
+                val code = match.groupValues[1].lowercase()
+                if (code !in listOf("language", "info", "warning", "error")) {
+                    found.add(code.substringBefore("-"))
+                }
+            }
+        }
+        val ordered = defaultPriority.filter { it in found } +
+            found.filter { it !in defaultPriority }.sorted()
+        return ordered.ifEmpty { defaultPriority }
+    }
+
+    private fun exportToPublicDownloads(sourceDir: File): List<String> {
+        val savedNames = mutableListOf<String>()
+        val files = sourceDir.listFiles()?.filter { it.isFile } ?: return emptyList()
+
+        for (file in files) {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val values = ContentValues().apply {
+                        put(MediaStore.Downloads.DISPLAY_NAME, file.name)
+                        put(
+                            MediaStore.Downloads.RELATIVE_PATH,
+                            Environment.DIRECTORY_DOWNLOADS + "/FGMDownloader"
+                        )
+                        put(MediaStore.Downloads.IS_PENDING, 1)
+                    }
+                    val resolver = applicationContext.contentResolver
+                    val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    if (uri != null) {
+                        resolver.openOutputStream(uri)?.use { out ->
+                            file.inputStream().use { input -> input.copyTo(out) }
+                        }
+                        values.clear()
+                        values.put(MediaStore.Downloads.IS_PENDING, 0)
+                        resolver.update(uri, values, null, null)
+                        savedNames.add(file.name)
+                    }
+                } else {
+                    @Suppress("DEPRECATION")
+                    val targetDir = File(
+                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                        "FGMDownloader"
+                    ).apply { mkdirs() }
+                    val targetFile = File(targetDir, file.name)
+                    file.copyTo(targetFile, overwrite = true)
+                    MediaScannerConnection.scanFile(
+                        applicationContext,
+                        arrayOf(targetFile.absolutePath),
+                        null,
+                        null
+                    )
+                    savedNames.add(file.name)
+                }
+            } catch (e: Exception) {
+                appendLog("[ERRORE SALVATAGGIO ${file.name}] ${e.message}")
+            }
+        }
+        return savedNames
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "FGMDownloader",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Stato dei download e rilevamento sottotitoli"
+            }
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            manager.createNotificationChannel(channel)
+        }
+    }
+
+    private fun buildNotification(
+        text: String,
+        progress: Int = 0,
+        indeterminate: Boolean = false
+    ): Notification {
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("FGMDownloader")
+            .setContentText(text)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setProgress(100, progress.coerceIn(0, 100), indeterminate)
+            .build()
+    }
+
+    private fun updateNotification(text: String, progress: Int, indeterminate: Boolean = false) {
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.notify(NOTIF_ID, buildNotification(text, progress, indeterminate))
+    }
+}
